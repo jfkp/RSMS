@@ -1,0 +1,181 @@
+# =============================================================================
+# Azure DevOps Pipeline -- RSMS SDP (Lakeflow SQL)
+# Deploie et execute le job orchestrateur SDP :
+#   audit_setup -> Bronze -> Silver -> Gold -> audit_validation
+# Source : pipeline_sdp/ (fichiers .sql + notebooks audit)
+#
+# Authentification :
+#   Option A (active) : Service Principal + Secret (ARM_CLIENT_*)
+#   Option B (commentee) : Workload Identity Federation (WIF) via AzureCLI@2
+#   Voir deployment/README.md section 3 pour la configuration
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    include:
+      - pipeline_sdp/**
+      - deployment/azure-pipelines-sdp.yml
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - pipeline_sdp/**
+
+parameters:
+  - name: environment
+    displayName: "Target Environment"
+    type: string
+    default: dev
+    values: [dev, staging, prod]
+
+  - name: runAfterDeploy
+    displayName: "Run orchestrator after deploy?"
+    type: boolean
+    default: false
+
+variables:
+  - group: rsms-${{ parameters.environment }}
+  - name: BUNDLE_TARGET
+    value: ${{ parameters.environment }}
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+
+  # -- Validate ----------------------------------------------------------------
+  - stage: Validate
+    displayName: "Validate SDP Bundle"
+    jobs:
+      - job: Validate
+        steps:
+          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+            displayName: "Install Databricks CLI"
+          - script: |
+              cd pipeline_sdp
+              databricks bundle validate -t $(BUNDLE_TARGET)
+            displayName: "databricks bundle validate"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
+              # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
+              # BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)    # ex: Standard_DS4_v2
+              # BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)    # ex: 16.4.x-scala2.12
+            # -- Option B : Workload Identity Federation (WIF) -------------------------
+            # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
+            # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
+            #
+            # - task: AzureCLI@2
+            #   inputs:
+            #     azureSubscription: 'rsms-wif-connection'
+            #     useGlobalConfig: true
+            #     scriptType: bash
+            #     scriptLocation: inlineScript
+            #     inlineScript: |
+            #       cd pipeline_sdp
+            #       databricks bundle validate -t $(BUNDLE_TARGET)
+            #   env:
+            #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
+            #     BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)
+            #     BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)
+            #   displayName: "(WIF alternative)"
+
+  # -- Deploy ------------------------------------------------------------------
+  - stage: Deploy
+    displayName: "Deploy SDP Bundle"
+    dependsOn: Validate
+    jobs:
+      - deployment: Deploy
+        environment: rsms-${{ parameters.environment }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+                  displayName: "Install Databricks CLI"
+                - script: |
+                    cd pipeline_sdp
+                    databricks bundle deploy -t $(BUNDLE_TARGET)
+                  displayName: "databricks bundle deploy"
+                  env:
+                    DATABRICKS_HOST: $(DATABRICKS_HOST)
+                    ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+                    ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+                    ARM_TENANT_ID: $(ARM_TENANT_ID)
+                    # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
+                    # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
+                    # BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)    # ex: Standard_DS4_v2
+                    # BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)    # ex: 16.4.x-scala2.12
+                  # -- Option B : Workload Identity Federation (WIF) -------------------------
+                  # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
+                  # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
+                  #
+                  # - task: AzureCLI@2
+                  #   inputs:
+                  #     azureSubscription: 'rsms-wif-connection'
+                  #     useGlobalConfig: true
+                  #     scriptType: bash
+                  #     scriptLocation: inlineScript
+                  #     inlineScript: |
+                  #       cd pipeline_sdp
+                  #       databricks bundle deploy -t $(BUNDLE_TARGET)
+                  #   env:
+                  #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
+                  #     BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)
+                  #     BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)
+                  #   displayName: "(WIF alternative)"
+
+  # -- Run (optionnel) ---------------------------------------------------------
+  - stage: Run
+    displayName: "Run SDP Orchestrator"
+    dependsOn: Deploy
+    condition: eq('${{ parameters.runAfterDeploy }}', true)
+    jobs:
+      - job: RunOrchestrator
+        timeoutInMinutes: 60
+        steps:
+          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+            displayName: "Install Databricks CLI"
+          - script: |
+              cd pipeline_sdp
+              echo "Running RSMS SDP Orchestrator (audit_setup -> bronze -> silver -> gold -> audit_validation)..."
+              databricks bundle run -t $(BUNDLE_TARGET) rsms_orchestrator
+            displayName: "Run rsms_orchestrator"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
+              # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
+              # BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)    # ex: Standard_DS4_v2
+              # BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)    # ex: 16.4.x-scala2.12
+            # -- Option B : Workload Identity Federation (WIF) -------------------------
+            # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
+            # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
+            #
+            # - task: AzureCLI@2
+            #   inputs:
+            #     azureSubscription: 'rsms-wif-connection'
+            #     useGlobalConfig: true
+            #     scriptType: bash
+            #     scriptLocation: inlineScript
+            #     inlineScript: |
+            #       cd pipeline_sdp
+            #       databricks bundle run -t $(BUNDLE_TARGET) rsms_orchestrator
+            #   env:
+            #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
+            #     BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)
+            #     BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)
+            #   displayName: "(WIF alternative)"
