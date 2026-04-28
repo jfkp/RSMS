@@ -1,0 +1,224 @@
+bundle:
+  name: rsms-classic-pipeline
+
+variables:
+  catalog:
+    description: Unity Catalog cible pour les tables (bronze, silver, gold)
+    default: fe_med_prd
+  volume_catalog:
+    description: Unity Catalog contenant les Volumes source (peut differer du catalog cible)
+    default: fe_med_prd
+  node_type:
+    description: Cluster node type
+    default: Standard_DS3_v2
+  spark_version:
+    description: Databricks Runtime version
+    default: "17.3.x-scala2.13"
+  volume_schema:
+    description: Schema contenant les Unity Catalog Volumes
+    default: volume_schema
+  volume_ref:
+    description: Nom du Volume contenant les fichiers referentiels (CSV)
+    default: rsms_ref
+  volume_profiles:
+    description: Nom du Volume contenant les fichiers de profils de rectification
+    default: rsms_profiles
+  landing_subfolder:
+    description: Sous-dossier des profils dans le Volume (test en dev/staging, vide en prod)
+    default: test
+  checkpoint_storage_account:
+    description: Compte de stockage ADLS pour les checkpoints streaming
+    default: dlsmedclumeditdlfeprd001
+  checkpoint_container:
+    description: Container ADLS pour les checkpoints streaming
+    default: checkpoints
+  root_prefix:
+    description: Prefixe du chemin racine de deploiement dans le workspace
+    default: /Workspace/Shared/.bundle
+
+# Ensure mocks/ test files (.py, .md) are included in the bundle
+sync:
+  include:
+    - "mocks/**"
+    - "rsms/**"
+
+targets:
+  dev:
+    default: true
+    mode: production
+    workspace:
+      host: https://adb-2460453108193851.11.azuredatabricks.net
+      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: fe_med_prd
+      volume_catalog: fe_med_prd
+      volume_schema: volume_schema
+      volume_ref: rsms_ref
+      volume_profiles: rsms_profiles
+      landing_subfolder: test
+      checkpoint_storage_account: dlsmedclumeditdlfeprd001
+      checkpoint_container: checkpoints
+      root_prefix: /Workspace/Shared/.bundle
+
+  staging:
+    mode: production
+    workspace:
+      host: https://adb-2460453108193851.11.azuredatabricks.net
+      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: fe_med_stg
+      volume_catalog: fe_med_prd
+      volume_schema: volume_schema
+      volume_ref: rsms_ref
+      volume_profiles: rsms_profiles
+      landing_subfolder: test
+      checkpoint_storage_account: dlsmedclumeditdlfeprd001
+      checkpoint_container: checkpoints
+      root_prefix: /Workspace/Shared/.bundle
+
+  prod:
+    mode: production
+    workspace:
+      host: https://adb-2460453108193851.11.azuredatabricks.net
+      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: fe_med_prd
+      volume_catalog: fe_med_prd
+      volume_schema: volume_schema
+      volume_ref: rsms_ref
+      volume_profiles: rsms_profiles
+      landing_subfolder: ""
+      checkpoint_storage_account: dlsmedclumeditdlfeprd001
+      checkpoint_container: checkpoints
+      root_prefix: /Workspace/Shared/.bundle
+    run_as:
+      service_principal_name: rsms-pipeline-sp
+
+resources:
+  jobs:
+    rsms_classic_pipeline:
+      name: RSMS_Classic_Pipeline
+      description: >-
+        Pipeline RSMS classique (notebooks PySpark).
+        Execute sequentiellement : setup schemas, bronze (refs + profiles),
+        silver (nettoyage + enrichissement), gold (vues analytiques),
+        puis lance les tests de validation sur donnees reelles.
+      tags:
+        project: rsms
+        layer: medallion
+        type: classic
+      max_concurrent_runs: 1
+      timeout_seconds: 2400
+      trigger:
+        file_arrival:
+          url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}
+          min_time_between_triggers_seconds: 60
+          wait_after_last_change_seconds: 60
+      notification_settings:
+        no_alert_for_skipped_runs: true
+        no_alert_for_canceled_runs: true
+      email_notifications:
+        on_start:
+          - jean.follykpodar.contractor@arcelormittal.com
+        on_success:
+          - jean.follykpodar.contractor@arcelormittal.com
+        on_failure:
+          - jean.follykpodar.contractor@arcelormittal.com
+        on_duration_warning_threshold_exceeded:
+          - jean.follykpodar.contractor@arcelormittal.com
+      # -- Webhook notifications (decommenter apres configuration) -----------------
+      # Prerequis : creer une Notification Destination dans
+      #   Settings > Notifications > Manage > + Add destination
+      #   Recuperer l'UUID de la destination creee
+      #
+      # webhook_notifications:
+      #   on_start:
+      #     - id: <notification-destination-id>
+      #   on_success:
+      #     - id: <notification-destination-id>
+      #   on_failure:
+      #     - id: <notification-destination-id>
+      #   on_duration_warning_threshold_exceeded:
+      #     - id: <notification-destination-id>
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: 600
+
+      job_clusters:
+        - job_cluster_key: rsms_cluster
+          new_cluster:
+            spark_version: ${var.spark_version}
+            node_type_id: ${var.node_type}
+            driver_node_type_id: ${var.node_type}
+            num_workers: 3
+            data_security_mode: USER_ISOLATION
+            spark_conf:
+              spark.databricks.delta.preview.enabled: "true"
+
+      tasks:
+        - task_key: setup
+          job_cluster_key: rsms_cluster
+          notebook_task:
+            notebook_path: ./common/project_setup.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              volume_catalog: ${var.volume_catalog}
+              volume_schema: ${var.volume_schema}
+              volume_ref: ${var.volume_ref}
+              volume_profiles: ${var.volume_profiles}
+              landing_subfolder: ${var.landing_subfolder}
+              checkpoint_storage_account: ${var.checkpoint_storage_account}
+              checkpoint_container: ${var.checkpoint_container}
+          timeout_seconds: 600
+
+        - task_key: bronze
+          depends_on:
+            - task_key: setup
+          job_cluster_key: rsms_cluster
+          notebook_task:
+            notebook_path: ./load_to_bronze.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              volume_catalog: ${var.volume_catalog}
+              volume_schema: ${var.volume_schema}
+              volume_ref: ${var.volume_ref}
+              volume_profiles: ${var.volume_profiles}
+              landing_subfolder: ${var.landing_subfolder}
+              checkpoint_storage_account: ${var.checkpoint_storage_account}
+              checkpoint_container: ${var.checkpoint_container}
+          timeout_seconds: 1800
+
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          job_cluster_key: rsms_cluster
+          notebook_task:
+            notebook_path: ./load_to_silver.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              checkpoint_storage_account: ${var.checkpoint_storage_account}
+              checkpoint_container: ${var.checkpoint_container}
+          timeout_seconds: 3600
+
+        - task_key: gold
+          depends_on:
+            - task_key: silver
+          job_cluster_key: rsms_cluster
+          notebook_task:
+            notebook_path: ./load_to_gold.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+          timeout_seconds: 1800
+
+        - task_key: tests
+          depends_on:
+            - task_key: gold
+          job_cluster_key: rsms_cluster
+          notebook_task:
+            notebook_path: ./mocks/run_tests.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              test_scope: real
+          timeout_seconds: 1800
