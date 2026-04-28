@@ -1,0 +1,213 @@
+# =============================================================================
+# Azure DevOps Pipeline -- RSMS Tests (pytest)
+# Execute les tests unitaires (mock) et les tests d'integration (real data).
+# Source : pipeline/mocks/ (fichiers pytest .py + notebook run_tests)
+#
+# Types de tests :
+#   - Unit tests  : test_transform_sample_data.py (mock data, PySpark local)
+#   - Integration : test_real_bronze/silver/gold/audit.py (Unity Catalog)
+#
+# Les tests d'integration s'executent sur un cluster Databricks via
+# le notebook run_tests.ipynb deploye par le bundle Classic.
+#
+# Authentification :
+#   Option A (active) : Service Principal + Secret (ARM_CLIENT_*)
+#   Option B (commentee) : Workload Identity Federation (WIF) via AzureCLI@2
+#   Voir deployment/README.md section 3 pour la configuration
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    include:
+      - pipeline/mocks/**
+      - pipeline/common/**
+      - deployment/azure-pipelines-tests.yml
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - pipeline/mocks/**
+
+parameters:
+  - name: environment
+    displayName: "Target Environment"
+    type: string
+    default: dev
+    values: [dev, staging, prod]
+
+  - name: testScope
+    displayName: "Test scope"
+    type: string
+    default: all
+    values:
+      - all
+      - unit
+      - integration
+
+variables:
+  - group: rsms-${{ parameters.environment }}
+  - name: BUNDLE_TARGET
+    value: ${{ parameters.environment }}
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+
+  # ==========================================================================
+  # Stage 1 : Unit Tests (PySpark local, mock data)
+  # Pas besoin de Databricks -- tourne sur l'agent CI/CD
+  # ==========================================================================
+  - stage: UnitTests
+    displayName: "Unit Tests (mock data)"
+    condition: or(eq('${{ parameters.testScope }}', 'all'), eq('${{ parameters.testScope }}', 'unit'))
+    jobs:
+      - job: RunUnitTests
+        displayName: "pytest -- mock & transform tests"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: "3.11"
+            displayName: "Setup Python 3.11"
+
+          - script: |
+              pip install pyspark pytest
+            displayName: "Install dependencies"
+
+          - script: |
+              cd pipeline/mocks
+              python -m pytest test_transform_sample_data.py \
+                -v \
+                --junitxml=../../test-results/unit-results.xml \
+                --tb=short
+            displayName: "Run unit tests"
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: "test-results/unit-results.xml"
+              testRunTitle: "RSMS Unit Tests"
+            displayName: "Publish unit test results"
+
+  # ==========================================================================
+  # Stage 2 : Integration Tests (Databricks cluster, real data)
+  # Execute le notebook run_tests.ipynb via le job Classic bundle
+  # Les tests lisent les tables Unity Catalog (bronze, silver, gold, audit)
+  # ==========================================================================
+  - stage: IntegrationTests
+    displayName: "Integration Tests (real data)"
+    dependsOn: UnitTests
+    condition: |
+      and(
+        or(eq('${{ parameters.testScope }}', 'all'), eq('${{ parameters.testScope }}', 'integration')),
+        in(dependencies.UnitTests.result, 'Succeeded', 'Skipped')
+      )
+    jobs:
+      - job: RunIntegrationTests
+        displayName: "run_tests.ipynb on Databricks"
+        timeoutInMinutes: 60
+        steps:
+          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+            displayName: "Install Databricks CLI"
+
+          # Deploie le bundle Classic (inclut mocks/ via sync.include)
+          - script: |
+              cd pipeline
+              databricks bundle deploy -t $(BUNDLE_TARGET)
+            displayName: "Deploy Classic bundle (includes mocks/)"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
+              # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
+            # -- Option B : Workload Identity Federation (WIF) -------------------------
+            # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
+            # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
+            #
+            # - task: AzureCLI@2
+            #   inputs:
+            #     azureSubscription: 'rsms-wif-connection'
+            #     useGlobalConfig: true
+            #     scriptType: bash
+            #     scriptLocation: inlineScript
+            #     inlineScript: |
+            #       cd pipeline
+            #       databricks bundle deploy -t $(BUNDLE_TARGET)
+            #   env:
+            #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
+            #   displayName: "(WIF alternative)"
+
+          # Execute la tache 'tests' du job Classic (run_tests.ipynb)
+          - script: |
+              cd pipeline
+              echo "Running integration tests via run_tests.ipynb..."
+              databricks bundle run -t $(BUNDLE_TARGET) rsms_classic_pipeline --params '{"test_scope": "real"}'
+            displayName: "Run integration tests on Databricks"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
+              # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
+            # -- Option B : Workload Identity Federation (WIF) -------------------------
+            # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
+            # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
+            #
+            # - task: AzureCLI@2
+            #   inputs:
+            #     azureSubscription: 'rsms-wif-connection'
+            #     useGlobalConfig: true
+            #     scriptType: bash
+            #     scriptLocation: inlineScript
+            #     inlineScript: |
+            #       cd pipeline
+            #       databricks bundle run -t $(BUNDLE_TARGET) rsms_classic_pipeline
+            #   env:
+            #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
+            #   displayName: "(WIF alternative)"
+
+  # ==========================================================================
+  # Stage 3 : Publish Report (optionnel)
+  # Recupere le rapport Markdown genere par pytest_md_report.py
+  # ==========================================================================
+  - stage: Report
+    displayName: "Publish Test Report"
+    dependsOn: IntegrationTests
+    condition: succeededOrFailed()
+    jobs:
+      - job: DownloadReport
+        displayName: "Download & publish test report"
+        steps:
+          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+            displayName: "Install Databricks CLI"
+
+          - script: |
+              mkdir -p test-reports
+              databricks workspace export \
+                /Workspace/Users/$(DATABRICKS_SP_USER)/mocks/reports/report_real_data.md \
+                --file ./test-reports/report_real_data.md \
+                2>/dev/null || echo "No report found, skipping"
+            displayName: "Download test report from workspace"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            inputs:
+              targetPath: test-reports
+              artifactName: rsms-test-reports
+            displayName: "Publish test report artifact"

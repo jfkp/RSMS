@@ -1,0 +1,78 @@
+# =============================================================================
+# Azure DevOps Pipelines — RSMS Databricks Bundles
+# =============================================================================
+#
+# Ce dossier contient 4 pipelines Azure DevOps :
+#
+#   azure-pipelines-sdp.yml      -> Lakeflow SDP (SQL natif)
+#   azure-pipelines-dlt.yml      -> Lakeflow DLT (Python notebooks)
+#   azure-pipelines-classic.yml  -> Classic PySpark (Job multi-taches)
+#   azure-pipelines-tests.yml    -> Tests pytest (unit + integration)
+#
+# Prerequis Azure DevOps :
+#   1. Variable Groups (rsms-dev, rsms-staging, rsms-prod) avec :
+#      DATABRICKS_HOST, ARM_CLIENT_ID, ARM_CLIENT_SECRET, ARM_TENANT_ID
+#      + DATABRICKS_SP_USER (username du service principal pour les tests)
+#   2. Environments (rsms-dev, rsms-staging, rsms-prod)
+#      avec approval gates optionnels sur staging/prod
+#
+# Structure du repo :
+#   deployment/
+#   |-- README.md                        <- documentation complete
+#   |-- azure-pipelines.yml              <- ce fichier (index)
+#   |-- azure-pipelines-sdp.yml          <- pipeline SDP
+#   |-- azure-pipelines-dlt.yml          <- pipeline DLT
+#   |-- azure-pipelines-classic.yml      <- pipeline Classic
+#   +-- azure-pipelines-tests.yml        <- pipeline Tests
+#
+#   pipeline_sdp/
+#   |-- databricks.yml
+#   |-- load_to_bronze.sql
+#   |-- load_to_silver.sql
+#   |-- load_to_gold.sql
+#   |-- audit_setup                      (notebook)
+#   |-- audit_validation                 (notebook)
+#   |-- rsms_pipeline                    (notebook, reference unifiee)
+#   |-- deploy_sdp                       (notebook)
+#   +-- import_from_workspace.ps1
+#
+#   pipeline_dlt/
+#   |-- databricks.yml
+#   |-- load_to_bronze                   (notebook)
+#   |-- load_to_silver                   (notebook)
+#   |-- load_to_gold                     (notebook)
+#   |-- audit_setup                      (notebook)
+#   |-- audit_validation                 (notebook)
+#   |-- deploy_dlt                       (notebook)
+#   +-- import_from_workspace.ps1
+#
+#   pipeline/
+#   |-- databricks.yml
+#   |-- load_to_bronze                   (notebook)
+#   |-- load_to_silver                   (notebook)
+#   |-- load_to_gold                     (notebook)
+#   |-- deploytest                       (notebook)
+#   |-- import_from_workspace.ps1
+#   |-- common/
+#   |   |-- project_setup                (notebook)
+#   |   +-- utilities                    (notebook, wrapper -> from rsms import *)
+#   |-- rsms/                            <- Package Python modulaire (13 modules)
+#   |   |-- __init__.py, _spark.py, schemas.py, utils.py, catalog.py
+#   |   |-- streaming.py, transforms.py, bronze.py, silver.py, gold.py
+#   |   +-- audit.py, validate_bronze.py, validate_silver.py
+#   +-- mocks/
+#       |-- conftest.py
+#       |-- mock_data.py
+#       |-- mock_audit.py
+#       |-- __init__.py
+#       |-- test_transform_sample_data.py    <- unit tests (mock data)
+#       |-- test_real_bronze.py              <- integration tests
+#       |-- test_real_silver.py
+#       |-- test_real_gold.py
+#       |-- test_real_audit.py
+#       |-- pytest_md_report.py
+#       |-- run_tests                        (notebook)
+#       |-- TESTS.md
+#       +-- reports/
+#           |-- report_mock_unit.md
+#           +-- report_real_data.md

@@ -1,0 +1,258 @@
+bundle:
+  name: rsms-sdp-pipeline
+
+variables:
+  catalog:
+    description: Unity Catalog cible pour les tables (bronze, silver, gold)
+    default: fe_med_prd
+  volume_catalog:
+    description: Unity Catalog contenant les Volumes source (peut differer du catalog cible)
+    default: fe_med_prd
+  node_type:
+    description: Cluster node type
+    default: Standard_DS3_v2
+  spark_version:
+    description: Databricks Runtime version
+    default: "17.3.x-scala2.13"
+  volume_schema:
+    description: Schema contenant les Unity Catalog Volumes
+    default: volume_schema
+  volume_ref:
+    description: Nom du Volume contenant les fichiers referentiels (CSV)
+    default: rsms_ref
+  volume_profiles:
+    description: Nom du Volume contenant les fichiers de profils de rectification
+    default: rsms_profiles
+  landing_subfolder:
+    description: Sous-dossier des profils dans le Volume (test en dev/staging, vide en prod)
+    default: test
+  checkpoint_storage_account:
+    description: Compte de stockage ADLS pour les checkpoints DLT
+    default: dlsmedclumeditdlfeprd001
+  checkpoint_container:
+    description: Container ADLS pour les checkpoints DLT
+    default: checkpoints
+  root_prefix:
+    description: Prefixe du chemin racine de deploiement dans le workspace
+    default: /Workspace/Shared/.bundle
+
+targets:
+  dev:
+    default: true
+    mode: production
+    workspace:
+      host: https://adb-2460453108193851.11.azuredatabricks.net
+      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: fe_med_prd
+      volume_catalog: fe_med_prd
+      volume_schema: volume_schema
+      volume_ref: rsms_ref
+      volume_profiles: rsms_profiles
+      landing_subfolder: test
+      checkpoint_storage_account: dlsmedclumeditdlfeprd001
+      checkpoint_container: checkpoints
+      root_prefix: /Workspace/Shared/.bundle
+
+  staging:
+    mode: production
+    workspace:
+      host: https://adb-2460453108193851.11.azuredatabricks.net
+      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: fe_med_stg
+      volume_catalog: fe_med_prd
+      volume_schema: volume_schema
+      volume_ref: rsms_ref
+      volume_profiles: rsms_profiles
+      landing_subfolder: test
+      checkpoint_storage_account: dlsmedclumeditdlfeprd001
+      checkpoint_container: checkpoints
+      root_prefix: /Workspace/Shared/.bundle
+
+  prod:
+    mode: production
+    workspace:
+      host: https://adb-2460453108193851.11.azuredatabricks.net
+      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: fe_med_prd
+      volume_catalog: fe_med_prd
+      volume_schema: volume_schema
+      volume_ref: rsms_ref
+      volume_profiles: rsms_profiles
+      landing_subfolder: ""
+      checkpoint_storage_account: dlsmedclumeditdlfeprd001
+      checkpoint_container: checkpoints
+      root_prefix: /Workspace/Shared/.bundle
+    run_as:
+      service_principal_name: rsms-pipeline-sp
+
+resources:
+  pipelines:
+    rsms_bronze:
+      name: RSMS_SDP_BRONZE
+      catalog: ${var.catalog}
+      target: bronze
+      edition: ADVANCED
+      channel: CURRENT
+      photon: false
+      configuration:
+        rsms_catalog: ${var.catalog}
+        rsms_volume_catalog: ${var.volume_catalog}
+        rsms_volume_schema: ${var.volume_schema}
+        rsms_volume_ref: ${var.volume_ref}
+        rsms_volume_profiles: ${var.volume_profiles}
+        rsms_landing_subfolder: ${var.landing_subfolder}
+      libraries:
+        - file:
+            path: ./load_to_bronze.sql
+      clusters:
+        - label: default
+          node_type_id: ${var.node_type}
+          driver_node_type_id: ${var.node_type}
+          autoscale:
+            min_workers: 1
+            max_workers: 2
+            mode: ENHANCED
+
+    rsms_silver:
+      name: RSMS_SDP_SILVER
+      catalog: ${var.catalog}
+      target: silver
+      edition: ADVANCED
+      channel: CURRENT
+      photon: false
+      configuration:
+        rsms_catalog: ${var.catalog}
+      libraries:
+        - file:
+            path: ./load_to_silver.sql
+      clusters:
+        - label: default
+          node_type_id: ${var.node_type}
+          driver_node_type_id: ${var.node_type}
+          autoscale:
+            min_workers: 1
+            max_workers: 2
+            mode: ENHANCED
+
+    rsms_gold:
+      name: RSMS_SDP_GOLD
+      catalog: ${var.catalog}
+      target: gold
+      edition: ADVANCED
+      channel: CURRENT
+      photon: false
+      configuration:
+        rsms_catalog: ${var.catalog}
+      libraries:
+        - file:
+            path: ./load_to_gold.sql
+      clusters:
+        - label: default
+          node_type_id: ${var.node_type}
+          driver_node_type_id: ${var.node_type}
+          autoscale:
+            min_workers: 1
+            max_workers: 2
+            mode: ENHANCED
+
+  jobs:
+    rsms_orchestrator:
+      name: RSMS_SDP_Orchestrator
+      description: >-
+        Job orchestrateur pour le pipeline SDP RSMS.
+        Execute audit_setup, puis les 3 pipelines SDP bronze > silver > gold,
+        puis audit_validation pour les controles qualite inter-tables.
+      tags:
+        project: rsms
+        layer: medallion
+        type: sdp
+      max_concurrent_runs: 1
+      timeout_seconds: 2400
+      trigger:
+        file_arrival:
+          url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}
+          min_time_between_triggers_seconds: 60
+          wait_after_last_change_seconds: 60
+      notification_settings:
+        no_alert_for_skipped_runs: true
+        no_alert_for_canceled_runs: true
+      email_notifications:
+        on_start:
+          - jean.follykpodar.contractor@arcelormittal.com
+        on_success:
+          - jean.follykpodar.contractor@arcelormittal.com
+        on_failure:
+          - jean.follykpodar.contractor@arcelormittal.com
+        on_duration_warning_threshold_exceeded:
+          - jean.follykpodar.contractor@arcelormittal.com
+      # -- Webhook notifications (decommenter apres configuration) -----------------
+      # Prerequis : creer une Notification Destination dans
+      #   Settings > Notifications > Manage > + Add destination
+      #   Recuperer l'UUID de la destination creee
+      #
+      # webhook_notifications:
+      #   on_start:
+      #     - id: <notification-destination-id>
+      #   on_success:
+      #     - id: <notification-destination-id>
+      #   on_failure:
+      #     - id: <notification-destination-id>
+      #   on_duration_warning_threshold_exceeded:
+      #     - id: <notification-destination-id>
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: 600
+      job_clusters:
+        - job_cluster_key: audit_cluster
+          new_cluster:
+            spark_version: ${var.spark_version}
+            node_type_id: ${var.node_type}
+            driver_node_type_id: ${var.node_type}
+            num_workers: 1
+            data_security_mode: USER_ISOLATION
+      tasks:
+        - task_key: audit_setup
+          job_cluster_key: audit_cluster
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ./audit_setup.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              checkpoint_storage_account: ${var.checkpoint_storage_account}
+              checkpoint_container: ${var.checkpoint_container}
+
+        - task_key: pipeline_bronze
+          depends_on:
+            - task_key: audit_setup
+          timeout_seconds: 3600
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.rsms_bronze.id}
+
+        - task_key: pipeline_silver
+          depends_on:
+            - task_key: pipeline_bronze
+          timeout_seconds: 3600
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.rsms_silver.id}
+
+        - task_key: pipeline_gold
+          depends_on:
+            - task_key: pipeline_silver
+          timeout_seconds: 3600
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.rsms_gold.id}
+
+        - task_key: audit_validation
+          depends_on:
+            - task_key: pipeline_gold
+          job_cluster_key: audit_cluster
+          timeout_seconds: 1800
+          notebook_task:
+            notebook_path: ./audit_validation.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
