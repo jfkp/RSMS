@@ -118,7 +118,7 @@ stages:
               BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
               BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
               BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
-              BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
+            #  BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
             # -- Option B : Workload Identity Federation (WIF) -------------------------
             # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
             # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -199,7 +199,7 @@ stages:
                     BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
                     BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
                     BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
-                    BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
+                  #  BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
                   # -- Option B : Workload Identity Federation (WIF) -------------------------
                   # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
                   # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -278,7 +278,7 @@ stages:
               BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
               BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
               BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
-              BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
+            #  BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
             # -- Option B : Workload Identity Federation (WIF) -------------------------
             # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
             # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
