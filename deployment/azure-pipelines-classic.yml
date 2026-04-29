@@ -8,13 +8,29 @@
 #   Option A (active) : Service Principal + Secret (ARM_CLIENT_*)
 #   Option B (commentee) : Workload Identity Federation (WIF) via AzureCLI@2
 #   Voir deployment/README.md section 3 pour la configuration
+#
+# Variable Group attendu (rsms-dev / rsms-staging / rsms-prod) :
+#   - DATABRICKS_HOST            : URL du workspace Databricks
+#   - ARM_CLIENT_ID              : Service Principal client ID
+#   - ARM_CLIENT_SECRET          : Service Principal secret (type: secret)
+#   - ARM_TENANT_ID              : Azure AD tenant ID
+#   - BUNDLE_VAR_catalog         : Catalog cible (ex: fe_med_prd)
+#   - BUNDLE_VAR_volume_catalog  : Catalog des Volumes source (ex: fe_med_prd)
+#   - BUNDLE_VAR_volume_schema   : Schema des Volumes (ex: volume_schema)
+#   - BUNDLE_VAR_volume_ref      : Volume referentiels (ex: rsms_ref)
+#   - BUNDLE_VAR_volume_profiles : Volume profils (ex: rsms_profiles)
+#   - BUNDLE_VAR_landing_subfolder : Sous-dossier profils (ex: test ou vide)
+#   - BUNDLE_VAR_checkpoint_storage_account : Compte ADLS checkpoints
+#   - BUNDLE_VAR_checkpoint_container       : Container checkpoints
+#   - BUNDLE_VAR_root_prefix     : Prefixe workspace (ex: /Workspace/Shared/.bundle)
+#   - BUNDLE_VAR_node_type       : Type de VM (ex: Standard_DS4_v2)
+#   - BUNDLE_VAR_spark_version   : Version Spark (ex: 17.3.x-scala2.13)
 # =============================================================================
 
 trigger:
   branches:
     include:
       - main
-      - develop
   paths:
     include:
       - pipeline/**
@@ -27,6 +43,7 @@ pr:
   paths:
     include:
       - pipeline/**
+      - deployment/azure-pipelines-classic.yml
 
 parameters:
   - name: environment
@@ -63,14 +80,23 @@ stages:
               databricks bundle validate -t $(BUNDLE_TARGET)
             displayName: "databricks bundle validate"
             env:
+              # -- Authentification (depuis Variable Group rsms-<env>) --
               DATABRICKS_HOST: $(DATABRICKS_HOST)
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
               ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
               ARM_TENANT_ID: $(ARM_TENANT_ID)
-              # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
-              # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
-              # BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)    # ex: Standard_DS4_v2
-              # BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)    # ex: 16.4.x-scala2.12
+              # -- Surcharges DAB (toutes les variables databricks.yml) --
+              BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
+              BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
+              BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
+              BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
+              BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
+              BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
+              BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
+              BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
+              BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
+              BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
+              BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
             # -- Option B : Workload Identity Federation (WIF) -------------------------
             # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
             # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -85,10 +111,18 @@ stages:
             #       cd pipeline
             #       databricks bundle validate -t $(BUNDLE_TARGET)
             #   env:
-            #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
-            #     BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)
-            #     BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)
-            #   displayName: "(WIF alternative)"
+            #     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
+            #     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
+            #     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
+            #     BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
+            #     BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
+            #     BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
+            #     BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
+            #     BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
+            #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
+            #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
+            #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+            #   displayName: "(WIF) databricks bundle validate"
 
   # -- Deploy ------------------------------------------------------------------
   - stage: Deploy
@@ -109,14 +143,23 @@ stages:
                     databricks bundle deploy -t $(BUNDLE_TARGET)
                   displayName: "databricks bundle deploy"
                   env:
+                    # -- Authentification (depuis Variable Group rsms-<env>) --
                     DATABRICKS_HOST: $(DATABRICKS_HOST)
                     ARM_CLIENT_ID: $(ARM_CLIENT_ID)
                     ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
                     ARM_TENANT_ID: $(ARM_TENANT_ID)
-                    # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
-                    # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
-                    # BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)    # ex: Standard_DS4_v2
-                    # BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)    # ex: 16.4.x-scala2.12
+                    # -- Surcharges DAB (toutes les variables databricks.yml) --
+                    BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
+                    BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
+                    BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
+                    BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
+                    BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
+                    BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
+                    BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
+                    BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
+                    BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
+                    BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
+                    BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
                   # -- Option B : Workload Identity Federation (WIF) -------------------------
                   # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
                   # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -131,10 +174,18 @@ stages:
                   #       cd pipeline
                   #       databricks bundle deploy -t $(BUNDLE_TARGET)
                   #   env:
-                  #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
-                  #     BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)
-                  #     BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)
-                  #   displayName: "(WIF alternative)"
+                  #     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
+                  #     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
+                  #     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
+                  #     BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
+                  #     BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
+                  #     BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
+                  #     BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
+                  #     BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
+                  #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
+                  #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
+                  #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+                  #   displayName: "(WIF) databricks bundle deploy"
 
   # -- Run (optionnel) ---------------------------------------------------------
   - stage: Run
@@ -153,14 +204,23 @@ stages:
               databricks bundle run -t $(BUNDLE_TARGET) rsms_classic_pipeline
             displayName: "Run RSMS_Classic_Pipeline"
             env:
+              # -- Authentification (depuis Variable Group rsms-<env>) --
               DATABRICKS_HOST: $(DATABRICKS_HOST)
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
               ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
               ARM_TENANT_ID: $(ARM_TENANT_ID)
-              # -- Surcharges optionnelles (decommenter si defini dans le Variable Group) --
-              # BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)    # surcharge ${var.catalog}
-              # BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)    # ex: Standard_DS4_v2
-              # BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)    # ex: 16.4.x-scala2.12
+              # -- Surcharges DAB (toutes les variables databricks.yml) --
+              BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
+              BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
+              BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
+              BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
+              BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
+              BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
+              BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
+              BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
+              BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
+              BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
+              BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
             # -- Option B : Workload Identity Federation (WIF) -------------------------
             # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
             # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -175,7 +235,15 @@ stages:
             #       cd pipeline
             #       databricks bundle run -t $(BUNDLE_TARGET) rsms_classic_pipeline
             #   env:
-            #     BUNDLE_VAR_catalog: $(CATALOG_OVERRIDE)
-            #     BUNDLE_VAR_node_type: $(NODE_TYPE_OVERRIDE)
-            #     BUNDLE_VAR_spark_version: $(SPARK_VERSION_OVERRIDE)
-            #   displayName: "(WIF alternative)"
+            #     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
+            #     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
+            #     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
+            #     BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
+            #     BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
+            #     BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
+            #     BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
+            #     BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
+            #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
+            #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
+            #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+            #   displayName: "(WIF) databricks bundle run"
