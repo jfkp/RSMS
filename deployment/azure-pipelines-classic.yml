@@ -85,11 +85,16 @@ stages:
           ${{ else }}:
             vmImage: ubuntu-latest
         steps:
-          # Install CLI -- Windows
+          # Install CLI -- Windows (skip si deja installe)
           - powershell: |
-              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-              $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
-              Invoke-Expression $installScript
+              if (Get-Command databricks -ErrorAction SilentlyContinue) {
+                Write-Host "Databricks CLI already installed: $(databricks --version)"
+              } else {
+                Write-Host "Installing Databricks CLI..."
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                Invoke-Expression $installScript
+              }
             displayName: "Install Databricks CLI (Windows)"
             condition: eq(variables['Agent.OS'], 'Windows_NT')
           # Install CLI -- Linux
@@ -145,11 +150,16 @@ stages:
             deploy:
               steps:
                 - checkout: self
-                # Install CLI -- Windows
+                # Install CLI -- Windows (skip si deja installe)
                 - powershell: |
-                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
-                    Invoke-Expression $installScript
+                    if (Get-Command databricks -ErrorAction SilentlyContinue) {
+                      Write-Host "Databricks CLI already installed: $(databricks --version)"
+                    } else {
+                      Write-Host "Installing Databricks CLI..."
+                      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                      $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                      Invoke-Expression $installScript
+                    }
                   displayName: "Install Databricks CLI (Windows)"
                   condition: eq(variables['Agent.OS'], 'Windows_NT')
                 # Install CLI -- Linux
@@ -202,11 +212,16 @@ stages:
             vmImage: ubuntu-latest
         timeoutInMinutes: 180
         steps:
-          # Install CLI -- Windows
+          # Install CLI -- Windows (skip si deja installe)
           - powershell: |
-              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-              $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
-              Invoke-Expression $installScript
+              if (Get-Command databricks -ErrorAction SilentlyContinue) {
+                Write-Host "Databricks CLI already installed: $(databricks --version)"
+              } else {
+                Write-Host "Installing Databricks CLI..."
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                Invoke-Expression $installScript
+              }
             displayName: "Install Databricks CLI (Windows)"
             condition: eq(variables['Agent.OS'], 'Windows_NT')
           # Install CLI -- Linux
