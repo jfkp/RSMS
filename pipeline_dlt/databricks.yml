@@ -67,9 +67,6 @@ variables:
   azure_access_connector_name:
     description: Nom de l'Azure Databricks Access Connector
     default: ""
-  full_refresh:
-    description: "Lancer les pipelines en full refresh (true/false). Ne s'applique qu'au run courant."
-    default: "false"
 
 # Include rsms/ infrastructure module in the bundle
 sync:
@@ -79,10 +76,10 @@ sync:
 targets:
   dev:
     default: true
-    mode: production
+    mode: development
     workspace:
       host: https://adb-2460453108193851.11.azuredatabricks.net
-      root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}
+      root_path: ~/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: fe_med_prd
       volume_catalog: fe_med_prd
@@ -301,24 +298,21 @@ resources:
           timeout_seconds: 3600
           pipeline_task:
             pipeline_id: ${resources.pipelines.rsms_dlt_bronze.id}
-            full_refresh: ${var.full_refresh}
-
+      
         - task_key: dlt_silver
           depends_on:
             - task_key: dlt_bronze
           timeout_seconds: 3600
           pipeline_task:
             pipeline_id: ${resources.pipelines.rsms_dlt_silver.id}
-            full_refresh: ${var.full_refresh}
-
+      
         - task_key: dlt_gold
           depends_on:
             - task_key: dlt_silver
           timeout_seconds: 3600
           pipeline_task:
             pipeline_id: ${resources.pipelines.rsms_dlt_gold.id}
-            full_refresh: ${var.full_refresh}
-
+      
         - task_key: audit_validation
           depends_on:
             - task_key: dlt_gold

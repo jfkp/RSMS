@@ -1,13 +1,12 @@
 # =============================================================================
-# Azure DevOps Pipeline -- RSMS DLT (Lakeflow Python notebooks)
-# Deploie et execute le job orchestrateur DLT :
-#   audit_setup -> Bronze -> Silver -> Gold -> audit_validation
-# Source : pipeline_dlt/ (notebooks Python)
+# Azure DevOps Pipeline -- RSMS DLT (Lakeflow Python)
+# Deploie et execute le job orchestrateur SDP :
+#   infra_setup -> audit_setup -> Bronze -> Silver -> Gold -> audit_validation
+# Source : pipeline_dlt/ (notebooks Python + rsms/)
 #
 # Authentification :
 #   Option A (active) : Service Principal + Secret (ARM_CLIENT_*)
 #   Option B (commentee) : Workload Identity Federation (WIF) via AzureCLI@2
-#   Voir deployment/README.md section 3 pour la configuration
 #
 # Variable Group attendu (rsms-dev / rsms-staging / rsms-prod) :
 #   - DATABRICKS_HOST            : URL du workspace Databricks
@@ -22,26 +21,25 @@
 #   - BUNDLE_VAR_landing_subfolder : Sous-dossier profils (ex: test ou vide)
 #   - BUNDLE_VAR_checkpoint_storage_account : Compte ADLS checkpoints
 #   - BUNDLE_VAR_checkpoint_container       : Container checkpoints
-#   - BUNDLE_VAR_root_prefix     : Prefixe workspace (ex: /Workspace/Shared/.bundle)
+#   - BUNDLE_VAR_root_prefix     : Prefixe workspace (ex: ~/.bundle pour dev)
 #   - BUNDLE_VAR_node_type       : Type de VM (ex: Standard_DS3_v2)
 #   - BUNDLE_VAR_spark_version   : Version Spark (ex: 17.3.x-scala2.13)
-#   - BUNDLE_VAR_ext_loc_checkpoints       : External Location checkpoints (ex: checkpoints)
-#   - BUNDLE_VAR_ext_loc_bronze            : External Location bronze (ex: bronze)
-#   - BUNDLE_VAR_ext_loc_silver            : External Location silver (ex: silver)
-#   - BUNDLE_VAR_ext_loc_gold              : External Location gold (ex: gold)
-#   - BUNDLE_VAR_ext_loc_landing_profiles  : External Location profils (ex: landing_rsms_profiles)
-#   - BUNDLE_VAR_ext_loc_landing_refs      : External Location referentiels (ex: landing_rsms_refs)
-#   - BUNDLE_VAR_storage_credential_name   : Nom du Storage Credential (ex: landing)
-#   - BUNDLE_VAR_azure_subscription_id      : Azure Subscription ID (ex: xxxxxxxx-...)
-#   - BUNDLE_VAR_azure_resource_group       : Resource Group Access Connector (ex: rg-med-...)
-#   - BUNDLE_VAR_azure_access_connector_name : Access Connector name (ex: ac-med-...)
+#   - BUNDLE_VAR_ext_loc_checkpoints       : External Location checkpoints
+#   - BUNDLE_VAR_ext_loc_bronze            : External Location bronze
+#   - BUNDLE_VAR_ext_loc_silver            : External Location silver
+#   - BUNDLE_VAR_ext_loc_gold              : External Location gold
+#   - BUNDLE_VAR_ext_loc_landing_profiles  : External Location profils
+#   - BUNDLE_VAR_ext_loc_landing_refs      : External Location referentiels
+#   - BUNDLE_VAR_storage_credential_name   : Nom du Storage Credential
+#   - BUNDLE_VAR_azure_subscription_id      : Azure Subscription ID
+#   - BUNDLE_VAR_azure_resource_group       : Resource Group Access Connector
+#   - BUNDLE_VAR_azure_access_connector_name : Access Connector name
 # =============================================================================
 
 trigger:
   branches:
     include:
       - main
-      - develop
   paths:
     include:
       - pipeline_dlt/**
@@ -54,6 +52,7 @@ pr:
   paths:
     include:
       - pipeline_dlt/**
+      - deployment/azure-pipelines-dlt.yml
 
 parameters:
   - name: environment
@@ -72,9 +71,6 @@ variables:
   - name: BUNDLE_TARGET
     value: ${{ parameters.environment }}
 
-pool:
-  vmImage: ubuntu-latest
-
 stages:
 
   # -- Validate ----------------------------------------------------------------
@@ -82,20 +78,38 @@ stages:
     displayName: "Validate DLT Bundle"
     jobs:
       - job: Validate
+        pool:
+          ${{ if eq(parameters.environment, 'dev') }}:
+            name: 'Self-Hosted'
+          ${{ else }}:
+            vmImage: ubuntu-latest
         steps:
+          # Install CLI -- Windows (skip si deja installe)
+          - powershell: |
+              if (Get-Command databricks -ErrorAction SilentlyContinue) {
+                Write-Host "Databricks CLI already installed: $(databricks --version)"
+              } else {
+                Write-Host "Installing Databricks CLI..."
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                Invoke-Expression $installScript
+              }
+            displayName: "Install Databricks CLI (Windows)"
+            condition: eq(variables['Agent.OS'], 'Windows_NT')
+          # Install CLI -- Linux
           - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-            displayName: "Install Databricks CLI"
+            displayName: "Install Databricks CLI (Linux)"
+            condition: ne(variables['Agent.OS'], 'Windows_NT')
+          # Validate
           - script: |
               cd pipeline_dlt
               databricks bundle validate -t $(BUNDLE_TARGET)
             displayName: "databricks bundle validate"
             env:
-              # -- Authentification (depuis Variable Group rsms-<env>) --
               DATABRICKS_HOST: $(DATABRICKS_HOST)
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
               ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
               ARM_TENANT_ID: $(ARM_TENANT_ID)
-              # -- Surcharges DAB (toutes les variables databricks.yml) --
               BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
               BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
               BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
@@ -107,7 +121,6 @@ stages:
               BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
               BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
               BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
-              # -- External Locations --
               BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
               BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
               BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
@@ -118,39 +131,6 @@ stages:
               BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
               BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
               BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
-              BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
-            # -- Option B : Workload Identity Federation (WIF) -------------------------
-            # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
-            # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
-            #
-            # - task: AzureCLI@2
-            #   inputs:
-            #     azureSubscription: 'rsms-wif-connection'
-            #     useGlobalConfig: true
-            #     scriptType: bash
-            #     scriptLocation: inlineScript
-            #     inlineScript: |
-            #       cd pipeline_dlt
-            #       databricks bundle validate -t $(BUNDLE_TARGET)
-            #   env:
-            #     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
-            #     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
-            #     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
-            #     BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
-            #     BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
-            #     BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
-            #     BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
-            #     BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
-            #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
-            #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
-            #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
-            #     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
-            #     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
-            #     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
-            #     BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
-            #     BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
-            #     BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
-            #   displayName: "(WIF) databricks bundle validate"
 
   # -- Deploy ------------------------------------------------------------------
   - stage: Deploy
@@ -158,25 +138,43 @@ stages:
     dependsOn: Validate
     jobs:
       - deployment: Deploy
+        pool:
+          ${{ if eq(parameters.environment, 'dev') }}:
+            name: 'Self-Hosted'
+          ${{ else }}:
+            vmImage: ubuntu-latest
         environment: rsms-${{ parameters.environment }}
         strategy:
           runOnce:
             deploy:
               steps:
                 - checkout: self
+                # Install CLI -- Windows (skip si deja installe)
+                - powershell: |
+                    if (Get-Command databricks -ErrorAction SilentlyContinue) {
+                      Write-Host "Databricks CLI already installed: $(databricks --version)"
+                    } else {
+                      Write-Host "Installing Databricks CLI..."
+                      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                      $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                      Invoke-Expression $installScript
+                    }
+                  displayName: "Install Databricks CLI (Windows)"
+                  condition: eq(variables['Agent.OS'], 'Windows_NT')
+                # Install CLI -- Linux
                 - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-                  displayName: "Install Databricks CLI"
+                  displayName: "Install Databricks CLI (Linux)"
+                  condition: ne(variables['Agent.OS'], 'Windows_NT')
+                # Deploy
                 - script: |
                     cd pipeline_dlt
                     databricks bundle deploy -t $(BUNDLE_TARGET)
                   displayName: "databricks bundle deploy"
                   env:
-                    # -- Authentification (depuis Variable Group rsms-<env>) --
                     DATABRICKS_HOST: $(DATABRICKS_HOST)
                     ARM_CLIENT_ID: $(ARM_CLIENT_ID)
                     ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
                     ARM_TENANT_ID: $(ARM_TENANT_ID)
-                    # -- Surcharges DAB (toutes les variables databricks.yml) --
                     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
                     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
                     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
@@ -188,7 +186,6 @@ stages:
                     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
                     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
                     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
-                    # -- External Locations --
                     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
                     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
                     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
@@ -199,39 +196,6 @@ stages:
                     BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
                     BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
                     BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
-                    BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
-                  # -- Option B : Workload Identity Federation (WIF) -------------------------
-                  # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
-                  # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
-                  #
-                  # - task: AzureCLI@2
-                  #   inputs:
-                  #     azureSubscription: 'rsms-wif-connection'
-                  #     useGlobalConfig: true
-                  #     scriptType: bash
-                  #     scriptLocation: inlineScript
-                  #     inlineScript: |
-                  #       cd pipeline_dlt
-                  #       databricks bundle deploy -t $(BUNDLE_TARGET)
-                  #   env:
-                  #     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
-                  #     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
-                  #     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
-                  #     BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
-                  #     BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
-                  #     BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
-                  #     BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
-                  #     BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
-                  #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
-                  #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
-                  #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
-                  #     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
-                  #     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
-                  #     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
-                  #     BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
-                  #     BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
-                  #     BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
-                  #   displayName: "(WIF) databricks bundle deploy"
 
   # -- Run (optionnel) ---------------------------------------------------------
   - stage: Run
@@ -239,23 +203,41 @@ stages:
     dependsOn: Deploy
     condition: eq('${{ parameters.runAfterDeploy }}', true)
     jobs:
-      - job: RunOrchestrator
-        timeoutInMinutes: 120
+      - job: RunJob
+        pool:
+          ${{ if eq(parameters.environment, 'dev') }}:
+            name: 'Self-Hosted'
+          ${{ else }}:
+            vmImage: ubuntu-latest
+        timeoutInMinutes: 180
         steps:
+          # Install CLI -- Windows (skip si deja installe)
+          - powershell: |
+              if (Get-Command databricks -ErrorAction SilentlyContinue) {
+                Write-Host "Databricks CLI already installed: $(databricks --version)"
+              } else {
+                Write-Host "Installing Databricks CLI..."
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                Invoke-Expression $installScript
+              }
+            displayName: "Install Databricks CLI (Windows)"
+            condition: eq(variables['Agent.OS'], 'Windows_NT')
+          # Install CLI -- Linux
           - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-            displayName: "Install Databricks CLI"
+            displayName: "Install Databricks CLI (Linux)"
+            condition: ne(variables['Agent.OS'], 'Windows_NT')
+          # Run
           - script: |
               cd pipeline_dlt
-              echo "Running RSMS DLT Orchestrator (audit_setup -> bronze -> silver -> gold -> audit_validation)..."
+              echo Running RSMS SDP Orchestrator...
               databricks bundle run -t $(BUNDLE_TARGET) rsms_dlt_orchestrator
-            displayName: "Run rsms_dlt_orchestrator"
+            displayName: "Run RSMS_DLT_Orchestrator"
             env:
-              # -- Authentification (depuis Variable Group rsms-<env>) --
               DATABRICKS_HOST: $(DATABRICKS_HOST)
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
               ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
               ARM_TENANT_ID: $(ARM_TENANT_ID)
-              # -- Surcharges DAB (toutes les variables databricks.yml) --
               BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
               BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
               BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
@@ -267,7 +249,6 @@ stages:
               BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
               BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
               BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
-              # -- External Locations --
               BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
               BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
               BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
@@ -278,36 +259,3 @@ stages:
               BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
               BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
               BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
-              BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
-            # -- Option B : Workload Identity Federation (WIF) -------------------------
-            # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
-            # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
-            #
-            # - task: AzureCLI@2
-            #   inputs:
-            #     azureSubscription: 'rsms-wif-connection'
-            #     useGlobalConfig: true
-            #     scriptType: bash
-            #     scriptLocation: inlineScript
-            #     inlineScript: |
-            #       cd pipeline_dlt
-            #       databricks bundle run -t $(BUNDLE_TARGET) rsms_dlt_orchestrator
-            #   env:
-            #     BUNDLE_VAR_catalog: $(BUNDLE_VAR_catalog)
-            #     BUNDLE_VAR_volume_catalog: $(BUNDLE_VAR_volume_catalog)
-            #     BUNDLE_VAR_volume_schema: $(BUNDLE_VAR_volume_schema)
-            #     BUNDLE_VAR_volume_ref: $(BUNDLE_VAR_volume_ref)
-            #     BUNDLE_VAR_volume_profiles: $(BUNDLE_VAR_volume_profiles)
-            #     BUNDLE_VAR_landing_subfolder: $(BUNDLE_VAR_landing_subfolder)
-            #     BUNDLE_VAR_checkpoint_storage_account: $(BUNDLE_VAR_checkpoint_storage_account)
-            #     BUNDLE_VAR_checkpoint_container: $(BUNDLE_VAR_checkpoint_container)
-            #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
-            #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
-            #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
-            #     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
-            #     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
-            #     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
-            #     BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
-            #     BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
-            #     BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
-            #   displayName: "(WIF) databricks bundle run"
