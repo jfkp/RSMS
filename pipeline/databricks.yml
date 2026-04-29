@@ -90,7 +90,7 @@ targets:
       landing_subfolder: test
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
-      root_prefix: /Workspace/Shared/.bundle
+      root_prefix: /Workspace/Users/${workspace.current_user.userName}/.bundle
 
   staging:
     mode: production
