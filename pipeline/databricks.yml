@@ -70,10 +70,6 @@ variables:
   full_refresh:
     description: "Lancer les pipelines en full refresh (true/false). Ne s'applique qu'au run courant."
     default: "false"
-  # -- Cluster existant pour dev (contourne la budget policy) --
-  existing_cluster_id:
-    description: ID du cluster interactif existant (dev uniquement, vide pour job cluster)
-    default: ""
 
 # Ensure mocks/ test files (.py, .md) and rsms/ package are included in the bundle
 sync:
@@ -98,13 +94,6 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
-      ext_loc_checkpoints: checkpoints
-      ext_loc_bronze: bronze
-      ext_loc_silver: silver
-      ext_loc_gold: gold
-      ext_loc_landing_profiles: landing_rsms_profiles
-      ext_loc_landing_refs: landing_rsms_refs
-      existing_cluster_id: "0403-110321-oxi8rkyp"
 
   staging:
     mode: production
@@ -121,12 +110,6 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
-      ext_loc_checkpoints: checkpoints
-      ext_loc_bronze: bronze
-      ext_loc_silver: silver
-      ext_loc_gold: gold
-      ext_loc_landing_profiles: landing_rsms_profiles
-      ext_loc_landing_refs: landing_rsms_refs
 
   prod:
     mode: production
@@ -143,12 +126,6 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
-      ext_loc_checkpoints: checkpoints
-      ext_loc_bronze: bronze
-      ext_loc_silver: silver
-      ext_loc_gold: gold
-      ext_loc_landing_profiles: landing_rsms_profiles
-      ext_loc_landing_refs: landing_rsms_refs
     run_as:
       service_principal_name: rsms-pipeline-sp
 
@@ -185,10 +162,6 @@ resources:
         on_duration_warning_threshold_exceeded:
           - jean.follykpodar.contractor@arcelormittal.com
       # -- Webhook notifications (decommenter apres configuration) -----------------
-      # Prerequis : creer une Notification Destination dans
-      #   Settings > Notifications > Manage > + Add destination
-      #   Recuperer l'UUID de la destination creee
-      #
       # webhook_notifications:
       #   on_start:
       #     - id: <notification-destination-id>
@@ -217,7 +190,7 @@ resources:
 
       tasks:
         - task_key: setup
-          existing_cluster_id: ${var.existing_cluster_id}
+          job_cluster_key: rsms_cluster
           notebook_task:
             notebook_path: ./common/project_setup.ipynb
             base_parameters:
@@ -245,7 +218,7 @@ resources:
         - task_key: bronze
           depends_on:
             - task_key: setup
-          existing_cluster_id: ${var.existing_cluster_id}
+          job_cluster_key: rsms_cluster
           notebook_task:
             notebook_path: ./load_to_bronze.ipynb
             base_parameters:
@@ -265,7 +238,7 @@ resources:
         - task_key: silver
           depends_on:
             - task_key: bronze
-          existing_cluster_id: ${var.existing_cluster_id}
+          job_cluster_key: rsms_cluster
           notebook_task:
             notebook_path: ./load_to_silver.ipynb
             base_parameters:
@@ -277,7 +250,7 @@ resources:
         - task_key: gold
           depends_on:
             - task_key: silver
-          existing_cluster_id: ${var.existing_cluster_id}
+          job_cluster_key: rsms_cluster
           notebook_task:
             notebook_path: ./load_to_gold.ipynb
             base_parameters:
@@ -287,7 +260,7 @@ resources:
         - task_key: tests
           depends_on:
             - task_key: gold
-          existing_cluster_id: ${var.existing_cluster_id}
+          job_cluster_key: rsms_cluster
           notebook_task:
             notebook_path: ./mocks/run_tests.ipynb
             base_parameters:
