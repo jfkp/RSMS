@@ -70,6 +70,10 @@ variables:
   full_refresh:
     description: "Lancer les pipelines en full refresh (true/false). Ne s'applique qu'au run courant."
     default: "false"
+  # -- Cluster existant pour dev (contourne la budget policy) --
+  existing_cluster_id:
+    description: ID du cluster interactif existant (dev uniquement, vide pour job cluster)
+    default: ""
 
 # Ensure mocks/ test files (.py, .md) and rsms/ package are included in the bundle
 sync:
@@ -100,6 +104,7 @@ targets:
       ext_loc_gold: gold
       ext_loc_landing_profiles: landing_rsms_profiles
       ext_loc_landing_refs: landing_rsms_refs
+      existing_cluster_id: "0403-110321-oxi8rkyp"
 
   staging:
     mode: production
@@ -212,7 +217,7 @@ resources:
 
       tasks:
         - task_key: setup
-          job_cluster_key: rsms_cluster
+          existing_cluster_id: ${var.existing_cluster_id}
           notebook_task:
             notebook_path: ./common/project_setup.ipynb
             base_parameters:
@@ -240,7 +245,7 @@ resources:
         - task_key: bronze
           depends_on:
             - task_key: setup
-          job_cluster_key: rsms_cluster
+          existing_cluster_id: ${var.existing_cluster_id}
           notebook_task:
             notebook_path: ./load_to_bronze.ipynb
             base_parameters:
@@ -260,7 +265,7 @@ resources:
         - task_key: silver
           depends_on:
             - task_key: bronze
-          job_cluster_key: rsms_cluster
+          existing_cluster_id: ${var.existing_cluster_id}
           notebook_task:
             notebook_path: ./load_to_silver.ipynb
             base_parameters:
@@ -272,7 +277,7 @@ resources:
         - task_key: gold
           depends_on:
             - task_key: silver
-          job_cluster_key: rsms_cluster
+          existing_cluster_id: ${var.existing_cluster_id}
           notebook_task:
             notebook_path: ./load_to_gold.ipynb
             base_parameters:
@@ -282,7 +287,7 @@ resources:
         - task_key: tests
           depends_on:
             - task_key: gold
-          job_cluster_key: rsms_cluster
+          existing_cluster_id: ${var.existing_cluster_id}
           notebook_task:
             notebook_path: ./mocks/run_tests.ipynb
             base_parameters:
