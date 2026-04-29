@@ -58,11 +58,11 @@ def validate_bronze_match_rates(catalog):
         COUNT(DISTINCT CASE WHEN mt.Id IS NULL THEN p.Numero_Montage END) AS unmatched
       FROM profiles_distinct p LEFT JOIN {cat}.bronze.raw_mounts mt ON p.Numero_Montage = mt.Id
     )
-    SELECT *, ROUND(matched * 100.0 / total_keys, 1) AS match_pct FROM rel_sapitems
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_manufacters
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_machines
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_stands
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_mounts
+    SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) AS match_pct FROM rel_sapitems
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_manufacters
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_machines
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_stands
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_mounts
     ORDER BY relation
     """)
 
@@ -157,6 +157,11 @@ def validate_bronze_coherence(catalog):
         F.countDistinct('Numero_Cylindre').alias('total_keys'),
         F.sum(F.when(F.col('status') == 'COHERENT', 1).otherwise(0)).alias('matched'),
         F.sum(F.when(F.col('status') != 'COHERENT', 1).otherwise(0)).alias('unmatched')
-    ).withColumn('match_pct', F.round(F.col('matched') * 100.0 / F.col('total_keys'), 1))
+    ).withColumn(
+        'match_pct',
+        F.when(F.col('total_keys') > 0,
+               F.round(F.col('matched') * 100.0 / F.col('total_keys'), 1)
+        ).otherwise(F.lit(None))
+    )
 
     return df_detail, df_summary

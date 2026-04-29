@@ -80,7 +80,7 @@ sync:
 targets:
   dev:
     default: true
-    mode: production
+    mode: development
     workspace:
       host: https://adb-2460453108193851.11.azuredatabricks.net
       root_path: ${var.root_prefix}/${bundle.name}/${bundle.target}

@@ -57,11 +57,11 @@ def validate_silver_match_rates(catalog):
         COUNT(DISTINCT CASE WHEN mt.Id IS NULL THEN o.Numero_Montage END) AS unmatched
       FROM ops o LEFT JOIN {cat}.silver.silver_mounts mt ON o.Numero_Montage = mt.Id
     )
-    SELECT *, ROUND(matched * 100.0 / total_keys, 1) AS match_pct FROM rel_cyl
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_manuf
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_mach
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_stand
-    UNION ALL SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM rel_mount
+    SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) AS match_pct FROM rel_cyl
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_manuf
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_mach
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_stand
+    UNION ALL SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM rel_mount
     ORDER BY relation
     """)
 
@@ -158,7 +158,7 @@ def validate_silver_relationships(catalog):
       COUNT(*) AS total_keys,
       COUNT(CASE WHEN o.Numero_Cylindre IS NOT NULL THEN 1 END) AS matched,
       COUNT(CASE WHEN o.Numero_Cylindre IS NULL THEN 1 END) AS orphans,
-      ROUND(COUNT(CASE WHEN o.Numero_Cylindre IS NOT NULL THEN 1 END) * 100.0 / COUNT(*), 1) AS match_pct
+      ROUND(COUNT(CASE WHEN o.Numero_Cylindre IS NOT NULL THEN 1 END) * 100.0 / NULLIF(COUNT(*), 0), 1) AS match_pct
     FROM rect_keys r
     LEFT JOIN ops_keys o ON r.Numero_Cylindre = o.Numero_Cylindre AND r.Numero_Montage = o.Numero_Montage
     UNION ALL
@@ -167,7 +167,7 @@ def validate_silver_relationships(catalog):
       COUNT(*),
       COUNT(CASE WHEN r.Numero_Cylindre IS NOT NULL THEN 1 END),
       COUNT(CASE WHEN r.Numero_Cylindre IS NULL THEN 1 END),
-      ROUND(COUNT(CASE WHEN r.Numero_Cylindre IS NOT NULL THEN 1 END) * 100.0 / COUNT(*), 1)
+      ROUND(COUNT(CASE WHEN r.Numero_Cylindre IS NOT NULL THEN 1 END) * 100.0 / NULLIF(COUNT(*), 0), 1)
     FROM ops_keys o
     LEFT JOIN rect_keys r ON o.Numero_Cylindre = r.Numero_Cylindre AND o.Numero_Montage = r.Numero_Montage
     """)
@@ -210,9 +210,9 @@ def validate_silver_inter_references(catalog):
       LEFT JOIN {cat}.silver.silver_manufacturers m ON c.ManufacturerId = m.Id
       WHERE c.ManufacturerId IS NOT NULL AND c.ManufacturerId != 0
     )
-    SELECT *, ROUND(matched * 100.0 / total_keys, 1) AS match_pct FROM mach_to_manuf
+    SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) AS match_pct FROM mach_to_manuf
     UNION ALL
-    SELECT *, ROUND(matched * 100.0 / total_keys, 1) FROM cyl_to_manuf
+    SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) FROM cyl_to_manuf
     """)
 
 
@@ -234,15 +234,15 @@ def validate_silver_enrichment(catalog):
     SELECT
       COUNT(*) AS total_rows,
       SUM(CASE WHEN TonCoilProduced IS NULL THEN 1 ELSE 0 END) AS null_mount_join,
-      ROUND(SUM(CASE WHEN TonCoilProduced IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS pct_null_mount,
+      ROUND(SUM(CASE WHEN TonCoilProduced IS NULL THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0), 1) AS pct_null_mount,
       SUM(CASE WHEN Stand_Business_Id IS NULL THEN 1 ELSE 0 END) AS null_stand_join,
-      ROUND(SUM(CASE WHEN Stand_Business_Id IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS pct_null_stand,
+      ROUND(SUM(CASE WHEN Stand_Business_Id IS NULL THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0), 1) AS pct_null_stand,
       SUM(CASE WHEN Manufacturer_SAP_Code IS NULL THEN 1 ELSE 0 END) AS null_manuf_join,
-      ROUND(SUM(CASE WHEN Manufacturer_SAP_Code IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS pct_null_manuf,
+      ROUND(SUM(CASE WHEN Manufacturer_SAP_Code IS NULL THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0), 1) AS pct_null_manuf,
       SUM(CASE WHEN Machine_Global_Name IS NULL THEN 1 ELSE 0 END) AS null_machine_join,
-      ROUND(SUM(CASE WHEN Machine_Global_Name IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS pct_null_machine,
+      ROUND(SUM(CASE WHEN Machine_Global_Name IS NULL THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0), 1) AS pct_null_machine,
       SUM(CASE WHEN LifeDuration IS NULL THEN 1 ELSE 0 END) AS null_cylinder_join,
-      ROUND(SUM(CASE WHEN LifeDuration IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS pct_null_cylinder,
+      ROUND(SUM(CASE WHEN LifeDuration IS NULL THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0), 1) AS pct_null_cylinder,
       SUM(CASE WHEN Wear_Per_Ton IS NULL THEN 1 ELSE 0 END) AS null_wear_per_ton,
       SUM(CASE WHEN Remaining_Life_Pct IS NULL THEN 1 ELSE 0 END) AS null_remaining_life,
       SUM(CASE WHEN Diameter_Within_Stand_Tolerance IS NULL THEN 1 ELSE 0 END) AS null_tolerance_flag

@@ -1,0 +1,152 @@
+# Azure pipeline for Databricks Asset Bundles (DAB)
+trigger: none
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: env
+    type: string
+    default: uat
+    values:
+      - uat
+      - prod
+
+stages:
+- stage: onRelease
+  displayName: Deploy Databricks Bundle
+
+  # Loads uat_variables or prod_variables (these must contain DATABRICKS_HOST)
+  variables:
+    - group: ${{ parameters.env }}_variables
+
+  jobs:
+  - job: Deploy_${{ parameters.env }}
+    displayName: Deploy to ${{ parameters.env }}
+
+    steps:
+      - checkout: self
+        displayName: 'Checkout Branch: $(Build.SourceBranchName)'
+
+      # Install Databricks CLI
+      - script: |
+          set -e
+          echo "Installing Databricks CLI..."
+          curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+          databricks --version
+        displayName: 'Install Databricks CLI'
+
+      # ----------------------------
+      # UAT Deployment
+      # ----------------------------
+      - ${{ if eq(parameters.env, 'uat') }}:
+        - task: AzureCLI@2
+          displayName: 'Validate + Deploy DAB (UAT)'
+          inputs:
+            azureSubscription: uatserviceConnection   # <-- replace with your exact UAT service connection name
+            scriptType: bash
+            scriptLocation: inlineScript
+            inlineScript: |
+              set -euo pipefail
+
+              echo "Go to bundle root (databricks.yml is under dabprojectbundle/)..."
+              cd "$(Build.SourcesDirectory)/dabprojectbundle"
+              echo "Current dir: $(pwd)"
+              ls -la
+
+              if [ ! -f "databricks.yml" ]; then
+                echo "ERROR: databricks.yml not found in $(pwd)"
+                echo "Searching for databricks.yml / databricks.yaml..."
+                cd "$(Build.SourcesDirectory)"
+                find . -maxdepth 6 -name "databricks.yml" -o -name "databricks.yaml"
+                exit 1
+              fi
+
+              echo "Azure context:"
+              az account show --output table
+
+              echo "Fetching Azure AD token for Azure Databricks..."
+              DATABRICKS_TOKEN=$(az account get-access-token \
+                --resource 2ff814a6-3304-4ab8-85cb-cd0e6f879c1d \
+                --query accessToken -o tsv)
+
+              if [ -z "$DATABRICKS_TOKEN" ]; then
+                echo "ERROR: Failed to acquire Databricks AAD token"
+                exit 1
+              fi
+
+              if [ -z "$(DATABRICKS_HOST)" ]; then
+                echo "ERROR: DATABRICKS_HOST is empty. Set it in uat_variables variable group."
+                exit 1
+              fi
+
+              export DATABRICKS_HOST="$(DATABRICKS_HOST)"
+              export DATABRICKS_TOKEN="$DATABRICKS_TOKEN"
+
+              echo "Databricks host: $DATABRICKS_HOST"
+              echo "Running bundle validate..."
+              databricks bundle validate --target uat --var env=uat
+
+              echo "Running bundle summary..."
+              databricks bundle summary --target uat --var env=uat
+
+              echo "Running bundle deploy..."
+              databricks bundle deploy --target uat --var env=uat
+
+      # ----------------------------
+      # PROD Deployment
+      # ----------------------------
+      - ${{ if eq(parameters.env, 'prod') }}:
+        - task: AzureCLI@2
+          displayName: 'Validate + Deploy DAB (PROD)'
+          inputs:
+          
+            azureSubscription: prod-service-connection-name  # <-- replace with your exact PROD service connection name
+            scriptType: bash
+            scriptLocation: inlineScript
+            inlineScript: |
+              set -euo pipefail
+
+              echo "Go to bundle root (databricks.yml is under dabtest/)..."
+              cd "$(Build.SourcesDirectory)/dabtest"
+              echo "Current dir: $(pwd)"
+              ls -la
+
+              if [ ! -f "databricks.yml" ]; then
+                echo "ERROR: databricks.yml not found in $(pwd)"
+                echo "Searching for databricks.yml / databricks.yaml..."
+                cd "$(Build.SourcesDirectory)"
+                find . -maxdepth 6 -name "databricks.yml" -o -name "databricks.yaml"
+                exit 1
+              fi
+
+              echo "Azure context:"
+              az account show --output table
+
+              echo "Fetching Azure AD token for Azure Databricks..."
+              DATABRICKS_TOKEN=$(az account get-access-token \
+                --resource 2ff814a6-3304-4ab8-85cb-cd0e6f879c1d \
+                --query accessToken -o tsv)
+
+              if [ -z "$DATABRICKS_TOKEN" ]; then
+                echo "ERROR: Failed to acquire Databricks AAD token"
+                exit 1
+              fi
+
+              if [ -z "$(DATABRICKS_HOST)" ]; then
+                echo "ERROR: DATABRICKS_HOST is empty. Set it in prod_variables variable group."
+                exit 1
+              fi
+
+              export DATABRICKS_HOST="$(DATABRICKS_HOST)"
+              export DATABRICKS_TOKEN="$DATABRICKS_TOKEN"
+
+              echo "Databricks host: $DATABRICKS_HOST"
+              echo "Running bundle validate..."
+              databricks bundle validate --target prod --var env=prod
+
+              echo "Running bundle summary..."
+              databricks bundle summary --target prod --var env=prod
+
+              echo "Running bundle deploy..."
+              databricks bundle deploy --target prod --var env=prod
