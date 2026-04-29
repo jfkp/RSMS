@@ -210,7 +210,7 @@ resources:
       timeout_seconds: 2400
       trigger:
         file_arrival:
-          url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}
+          url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}/
           min_time_between_triggers_seconds: 60
           wait_after_last_change_seconds: 60
       notification_settings:
