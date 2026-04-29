@@ -35,8 +35,43 @@ variables:
   root_prefix:
     description: Prefixe du chemin racine de deploiement dans le workspace
     default: /Workspace/Shared/.bundle
+  # -- External Locations (noms des objets Unity Catalog) --
+  ext_loc_checkpoints:
+    description: Nom de l'External Location pour les checkpoints streaming
+    default: checkpoints
+  ext_loc_bronze:
+    description: Nom de l'External Location pour le schema bronze
+    default: bronze
+  ext_loc_silver:
+    description: Nom de l'External Location pour le schema silver
+    default: silver
+  ext_loc_gold:
+    description: Nom de l'External Location pour le schema gold
+    default: gold
+  ext_loc_landing_profiles:
+    description: Nom de l'External Location pour les profils de rectification
+    default: landing_rsms_profiles
+  ext_loc_landing_refs:
+    description: Nom de l'External Location pour les referentiels CSV
+    default: landing_rsms_refs
+  # -- Storage Credential (parametres Azure pour evolution future) --
+  storage_credential_name:
+    description: Nom du Storage Credential Unity Catalog
+    default: landing
+  azure_subscription_id:
+    description: Azure Subscription ID (UUID) pour l'Access Connector
+    default: ""
+  azure_resource_group:
+    description: Azure Resource Group contenant l'Access Connector
+    default: ""
+  azure_access_connector_name:
+    description: Nom de l'Azure Databricks Access Connector
+    default: ""
+  full_refresh:
+    description: "Lancer les pipelines en full refresh (true/false). Ne s'applique qu'au run courant."
+    default: "false"
 
-# Ensure mocks/ test files (.py, .md) are included in the bundle
+# Ensure mocks/ test files (.py, .md) and rsms/ package are included in the bundle
 sync:
   include:
     - "mocks/**"
@@ -59,6 +94,12 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
+      ext_loc_checkpoints: checkpoints
+      ext_loc_bronze: bronze
+      ext_loc_silver: silver
+      ext_loc_gold: gold
+      ext_loc_landing_profiles: landing_rsms_profiles
+      ext_loc_landing_refs: landing_rsms_refs
 
   staging:
     mode: production
@@ -75,6 +116,12 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
+      ext_loc_checkpoints: checkpoints
+      ext_loc_bronze: bronze
+      ext_loc_silver: silver
+      ext_loc_gold: gold
+      ext_loc_landing_profiles: landing_rsms_profiles
+      ext_loc_landing_refs: landing_rsms_refs
 
   prod:
     mode: production
@@ -91,6 +138,12 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
+      ext_loc_checkpoints: checkpoints
+      ext_loc_bronze: bronze
+      ext_loc_silver: silver
+      ext_loc_gold: gold
+      ext_loc_landing_profiles: landing_rsms_profiles
+      ext_loc_landing_refs: landing_rsms_refs
     run_as:
       service_principal_name: rsms-pipeline-sp
 
@@ -111,7 +164,7 @@ resources:
       timeout_seconds: 2400
       trigger:
         file_arrival:
-          url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}
+          url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}/
           min_time_between_triggers_seconds: 60
           wait_after_last_change_seconds: 60
       notification_settings:
@@ -171,6 +224,17 @@ resources:
               landing_subfolder: ${var.landing_subfolder}
               checkpoint_storage_account: ${var.checkpoint_storage_account}
               checkpoint_container: ${var.checkpoint_container}
+              ext_loc_checkpoints: ${var.ext_loc_checkpoints}
+              ext_loc_bronze: ${var.ext_loc_bronze}
+              ext_loc_silver: ${var.ext_loc_silver}
+              ext_loc_gold: ${var.ext_loc_gold}
+              ext_loc_landing_profiles: ${var.ext_loc_landing_profiles}
+              ext_loc_landing_refs: ${var.ext_loc_landing_refs}
+              storage_credential_name: ${var.storage_credential_name}
+              azure_subscription_id: ${var.azure_subscription_id}
+              azure_resource_group: ${var.azure_resource_group}
+              azure_access_connector_name: ${var.azure_access_connector_name}
+              full_refresh: ${var.full_refresh}
           timeout_seconds: 600
 
         - task_key: bronze
@@ -188,6 +252,9 @@ resources:
               landing_subfolder: ${var.landing_subfolder}
               checkpoint_storage_account: ${var.checkpoint_storage_account}
               checkpoint_container: ${var.checkpoint_container}
+              ext_loc_checkpoints: ${var.ext_loc_checkpoints}
+              ext_loc_landing_profiles: ${var.ext_loc_landing_profiles}
+              ext_loc_landing_refs: ${var.ext_loc_landing_refs}
           timeout_seconds: 1800
 
         - task_key: silver

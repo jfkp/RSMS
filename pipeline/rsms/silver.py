@@ -4,6 +4,7 @@ from pyspark.sql import functions as F
 from delta.tables import DeltaTable
 from rsms._spark import get_spark
 from rsms.utils import select_columns
+from rsms.streaming import delete_schema_location, delete_checkpoint
 from rsms.bronze import get_rectification_columns, get_operation_columns
 
 

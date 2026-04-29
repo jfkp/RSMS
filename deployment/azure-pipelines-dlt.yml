@@ -25,6 +25,16 @@
 #   - BUNDLE_VAR_root_prefix     : Prefixe workspace (ex: /Workspace/Shared/.bundle)
 #   - BUNDLE_VAR_node_type       : Type de VM (ex: Standard_DS3_v2)
 #   - BUNDLE_VAR_spark_version   : Version Spark (ex: 17.3.x-scala2.13)
+#   - BUNDLE_VAR_ext_loc_checkpoints       : External Location checkpoints (ex: checkpoints)
+#   - BUNDLE_VAR_ext_loc_bronze            : External Location bronze (ex: bronze)
+#   - BUNDLE_VAR_ext_loc_silver            : External Location silver (ex: silver)
+#   - BUNDLE_VAR_ext_loc_gold              : External Location gold (ex: gold)
+#   - BUNDLE_VAR_ext_loc_landing_profiles  : External Location profils (ex: landing_rsms_profiles)
+#   - BUNDLE_VAR_ext_loc_landing_refs      : External Location referentiels (ex: landing_rsms_refs)
+#   - BUNDLE_VAR_storage_credential_name   : Nom du Storage Credential (ex: landing)
+#   - BUNDLE_VAR_azure_subscription_id      : Azure Subscription ID (ex: xxxxxxxx-...)
+#   - BUNDLE_VAR_azure_resource_group       : Resource Group Access Connector (ex: rg-med-...)
+#   - BUNDLE_VAR_azure_access_connector_name : Access Connector name (ex: ac-med-...)
 # =============================================================================
 
 trigger:
@@ -97,6 +107,18 @@ stages:
               BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
               BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
               BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+              # -- External Locations --
+              BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
+              BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
+              BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
+              BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
+              BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
+              BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
+              BUNDLE_VAR_storage_credential_name: $(BUNDLE_VAR_storage_credential_name)
+              BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
+              BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
+              BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
+              BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
             # -- Option B : Workload Identity Federation (WIF) -------------------------
             # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
             # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -122,6 +144,12 @@ stages:
             #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
             #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
             #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+            #     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
+            #     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
+            #     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
+            #     BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
+            #     BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
+            #     BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
             #   displayName: "(WIF) databricks bundle validate"
 
   # -- Deploy ------------------------------------------------------------------
@@ -160,6 +188,18 @@ stages:
                     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
                     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
                     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+                    # -- External Locations --
+                    BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
+                    BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
+                    BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
+                    BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
+                    BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
+                    BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
+                    BUNDLE_VAR_storage_credential_name: $(BUNDLE_VAR_storage_credential_name)
+                    BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
+                    BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
+                    BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
+                    BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
                   # -- Option B : Workload Identity Federation (WIF) -------------------------
                   # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
                   # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -185,6 +225,12 @@ stages:
                   #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
                   #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
                   #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+                  #     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
+                  #     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
+                  #     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
+                  #     BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
+                  #     BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
+                  #     BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
                   #   displayName: "(WIF) databricks bundle deploy"
 
   # -- Run (optionnel) ---------------------------------------------------------
@@ -221,6 +267,18 @@ stages:
               BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
               BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
               BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+              # -- External Locations --
+              BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
+              BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
+              BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
+              BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
+              BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
+              BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
+              BUNDLE_VAR_storage_credential_name: $(BUNDLE_VAR_storage_credential_name)
+              BUNDLE_VAR_azure_subscription_id: $(BUNDLE_VAR_azure_subscription_id)
+              BUNDLE_VAR_azure_resource_group: $(BUNDLE_VAR_azure_resource_group)
+              BUNDLE_VAR_azure_access_connector_name: $(BUNDLE_VAR_azure_access_connector_name)
+              BUNDLE_VAR_full_refresh: $(BUNDLE_VAR_full_refresh)
             # -- Option B : Workload Identity Federation (WIF) -------------------------
             # Remplacer le step script + env ci-dessus par le bloc ci-dessous.
             # Prerequis : Service Connection WIF dans Azure DevOps (voir README.md 3b)
@@ -246,4 +304,10 @@ stages:
             #     BUNDLE_VAR_root_prefix: $(BUNDLE_VAR_root_prefix)
             #     BUNDLE_VAR_node_type: $(BUNDLE_VAR_node_type)
             #     BUNDLE_VAR_spark_version: $(BUNDLE_VAR_spark_version)
+            #     BUNDLE_VAR_ext_loc_checkpoints: $(BUNDLE_VAR_ext_loc_checkpoints)
+            #     BUNDLE_VAR_ext_loc_bronze: $(BUNDLE_VAR_ext_loc_bronze)
+            #     BUNDLE_VAR_ext_loc_silver: $(BUNDLE_VAR_ext_loc_silver)
+            #     BUNDLE_VAR_ext_loc_gold: $(BUNDLE_VAR_ext_loc_gold)
+            #     BUNDLE_VAR_ext_loc_landing_profiles: $(BUNDLE_VAR_ext_loc_landing_profiles)
+            #     BUNDLE_VAR_ext_loc_landing_refs: $(BUNDLE_VAR_ext_loc_landing_refs)
             #   displayName: "(WIF) databricks bundle run"
