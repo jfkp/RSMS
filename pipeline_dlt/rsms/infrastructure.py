@@ -1,0 +1,289 @@
+"""Infrastructure provisioning: storage credential, catalog, external locations, volumes."""
+
+from rsms._spark import get_spark
+
+
+def create_storage_credential_if_not_exists(
+    credential_name="landing",
+    subscription_id=None,
+    resource_group=None,
+    access_connector_name=None,
+    comment=None,
+):
+    """Creates a storage credential (Azure Managed Identity) if it doesn't exist.
+
+    Requires CREATE STORAGE CREDENTIAL privilege on the metastore.
+
+    Args:
+        credential_name: Name of the storage credential (default: 'landing')
+        subscription_id: Azure Subscription ID (UUID)
+        resource_group: Azure Resource Group name
+        access_connector_name: Azure Databricks Access Connector name
+        comment: Optional description
+
+    Returns:
+        True if created or already exists, False on permission error
+    """
+    spark = get_spark()
+    try:
+        existing = spark.sql("SHOW STORAGE CREDENTIALS").filter(
+            f"name = '{credential_name}'"
+        ).count()
+        if existing > 0:
+            print(f"  \u2713 Storage Credential '{credential_name}' existe deja")
+            return True
+
+        if not all([subscription_id, resource_group, access_connector_name]):
+            raise ValueError(
+                "subscription_id, resource_group et access_connector_name sont requis "
+                "pour creer un storage credential."
+            )
+
+        access_connector_id = (
+            f"/subscriptions/{subscription_id}"
+            f"/resourceGroups/{resource_group}"
+            f"/providers/Microsoft.Databricks/accessConnectors/{access_connector_name}"
+        )
+
+        comment_clause = f"COMMENT '{comment}'" if comment else ""
+        spark.sql(f"""
+            CREATE STORAGE CREDENTIAL IF NOT EXISTS `{credential_name}`
+            WITH (AZURE_MANAGED_IDENTITY (
+                ACCESS_CONNECTOR_ID = '{access_connector_id}'
+            ))
+            {comment_clause}
+        """)
+        print(f"  \u2713 Storage Credential '{credential_name}' cree")
+        print(f"     Access Connector: {access_connector_id}")
+        return True
+    except Exception as e:
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Storage Credential '{credential_name}' — permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE STORAGE CREDENTIAL ON METASTORE TO `<user>`")
+            return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Storage Credential '{credential_name}' existe deja")
+            return True
+        raise
+
+
+def create_catalog_if_not_exists(catalog):
+    """Creates the Unity Catalog if it doesn't exist.
+
+    Args:
+        catalog: Name of the catalog to create (e.g., 'fe_med_prd')
+
+    Returns:
+        True if created or already exists, False on permission error
+    """
+    spark = get_spark()
+    try:
+        spark.sql(f"CREATE CATALOG IF NOT EXISTS `{catalog}`")
+        print(f"  \u2713 Catalog '{catalog}' OK")
+        return True
+    except Exception as e:
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Catalog '{catalog}' — permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE CATALOG ON METASTORE TO `<user>`")
+            return False
+        raise
+
+
+def create_external_location_if_not_exists(
+    location_name, url, storage_credential="landing", comment=None
+):
+    """Creates an external location if it doesn't exist.
+
+    Args:
+        location_name: Name of the external location (e.g., 'bronze', 'checkpoints')
+        url: ADLS URL (e.g., 'abfss://bronze@account.dfs.core.windows.net/')
+        storage_credential: Name of the storage credential (default: 'landing')
+        comment: Optional description
+
+    Returns:
+        True if created or already exists, False on permission error
+    """
+    spark = get_spark()
+    try:
+        existing = spark.sql("SHOW EXTERNAL LOCATIONS").filter(f"name = '{location_name}'").count()
+        if existing > 0:
+            print(f"  \u2713 External Location '{location_name}' existe deja")
+            return True
+
+        comment_clause = f"COMMENT '{comment}'" if comment else ""
+        spark.sql(f"""
+            CREATE EXTERNAL LOCATION IF NOT EXISTS `{location_name}`
+            URL '{url}'
+            WITH (STORAGE CREDENTIAL `{storage_credential}`)
+            {comment_clause}
+        """)
+        print(f"  \u2713 External Location '{location_name}' creee -> {url}")
+        return True
+    except Exception as e:
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f External Location '{location_name}' — permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE EXTERNAL LOCATION ON METASTORE TO `<user>`")
+            return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 External Location '{location_name}' existe deja")
+            return True
+        raise
+
+
+def create_external_volume_if_not_exists(catalog, schema, volume_name, location_url):
+    """Creates an external volume if it doesn't exist.
+
+    Args:
+        catalog: Unity Catalog name (e.g., 'fe_med_prd')
+        schema: Schema name (e.g., 'volume_schema')
+        volume_name: Volume name (e.g., 'rsms_ref', 'rsms_profiles')
+        location_url: ADLS URL for the volume data
+
+    Returns:
+        True if created or already exists, False on permission error
+    """
+    spark = get_spark()
+    full_name = f"`{catalog}`.`{schema}`.`{volume_name}`"
+    try:
+        existing = spark.sql(f"SHOW VOLUMES IN `{catalog}`.`{schema}`").filter(
+            f"volume_name = '{volume_name}'"
+        ).count()
+        if existing > 0:
+            print(f"  \u2713 Volume {full_name} existe deja")
+            return True
+
+        spark.sql(f"""
+            CREATE EXTERNAL VOLUME IF NOT EXISTS {full_name}
+            LOCATION '{location_url}'
+        """)
+        print(f"  \u2713 Volume {full_name} cree -> {location_url}")
+        return True
+    except Exception as e:
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Volume {full_name} — permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE EXTERNAL VOLUME ON SCHEMA `{catalog}`.`{schema}` TO `<user>`")
+            return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Volume {full_name} existe deja")
+            return True
+        raise
+
+
+def create_schema_if_not_exists(catalog, schema):
+    """Creates a schema without MANAGED LOCATION.
+
+    Args:
+        catalog: Unity Catalog name
+        schema: Schema name to create
+
+    Returns:
+        True if created or already exists, False on error
+    """
+    spark = get_spark()
+    try:
+        spark.sql(f"CREATE SCHEMA IF NOT EXISTS `{catalog}`.`{schema}`")
+        print(f"  \u2713 Schema '{catalog}.{schema}' OK")
+        return True
+    except Exception as e:
+        print(f"  \u274c Schema '{catalog}.{schema}' — erreur: {e}")
+        return False
+
+
+def ensure_infrastructure(
+    catalog,
+    storage_account,
+    volume_catalog=None,
+    volume_schema="volume_schema",
+    volume_ref="rsms_ref",
+    volume_profiles="rsms_profiles",
+    ext_loc_checkpoints="checkpoints",
+    ext_loc_bronze="bronze",
+    ext_loc_silver="silver",
+    ext_loc_gold="gold",
+    ext_loc_landing_profiles="landing_rsms_profiles",
+    ext_loc_landing_refs="landing_rsms_refs",
+    storage_credential="landing",
+):
+    """Orchestre la creation de toute l'infrastructure si elle n'existe pas.
+
+    Ordre: catalog -> external locations -> volume schema -> volumes.
+    Chaque etape est idempotente et gere les erreurs de permission gracieusement.
+
+    NOTE: Ne cree PAS le storage credential (prerequis admin).
+          Utiliser create_storage_credential_if_not_exists() separement.
+
+    Args:
+        catalog: Unity Catalog cible (e.g., 'fe_med_prd')
+        storage_account: Compte ADLS (e.g., 'dlsmedclumeditdlfeprd001')
+        volume_catalog: Catalog pour les volumes (default: meme que catalog)
+        volume_schema: Schema contenant les volumes (default: 'volume_schema')
+        volume_ref: Nom du volume referentiels (default: 'rsms_ref')
+        volume_profiles: Nom du volume profils (default: 'rsms_profiles')
+        ext_loc_*: Noms des external locations
+        storage_credential: Storage credential a utiliser (default: 'landing')
+
+    Returns:
+        dict with status of each step (True/False)
+    """
+    if volume_catalog is None:
+        volume_catalog = catalog
+
+    results = {}
+
+    def adls_url(container):
+        return f"abfss://{container}@{storage_account}.dfs.core.windows.net/"
+
+    print("=" * 60)
+    print("ENSURE INFRASTRUCTURE")
+    print("=" * 60)
+
+    # 1. Catalog
+    print("\n--- 1. Catalog ---")
+    results["catalog"] = create_catalog_if_not_exists(catalog)
+    if volume_catalog != catalog:
+        results["volume_catalog"] = create_catalog_if_not_exists(volume_catalog)
+
+    # 2. External Locations
+    print("\n--- 2. External Locations ---")
+    ext_locs = {
+        ext_loc_checkpoints: ("checkpoints", "Checkpoints streaming"),
+        ext_loc_bronze:      ("bronze",      "Schema bronze"),
+        ext_loc_silver:      ("silver",      "Schema silver"),
+        ext_loc_gold:        ("gold",        "Schema gold"),
+        ext_loc_landing_profiles: ("landing_rsms_profiles", "Profils de rectification CSV"),
+        ext_loc_landing_refs:     ("landing_rsms_refs",     "Referentiels CSV"),
+    }
+    for loc_name, (container, comment) in ext_locs.items():
+        url = adls_url(container)
+        results[f"ext_loc_{loc_name}"] = create_external_location_if_not_exists(
+            loc_name, url, storage_credential, comment
+        )
+
+    # 3. Volume schema
+    print("\n--- 3. Volume Schema ---")
+    results["volume_schema"] = create_schema_if_not_exists(volume_catalog, volume_schema)
+
+    # 4. External Volumes
+    print("\n--- 4. External Volumes ---")
+    ref_url = f"abfss://landing_rsms_refs@{storage_account}.dfs.core.windows.net/"
+    results["volume_ref"] = create_external_volume_if_not_exists(
+        volume_catalog, volume_schema, volume_ref, ref_url
+    )
+    profiles_url = f"abfss://landing_rsms_profiles@{storage_account}.dfs.core.windows.net/"
+    results["volume_profiles"] = create_external_volume_if_not_exists(
+        volume_catalog, volume_schema, volume_profiles, profiles_url
+    )
+
+    # Summary
+    print("\n" + "=" * 60)
+    total = len(results)
+    ok = sum(1 for v in results.values() if v)
+    failed = total - ok
+    if failed == 0:
+        print(f"\u2713 Infrastructure complete ({ok}/{total} ressources OK)")
+    else:
+        print(f"\u26a0\ufe0f Infrastructure incomplete: {failed}/{total} ressource(s) en echec")
+        print("   Voir les messages ci-dessus pour les permissions manquantes.")
+    print("=" * 60)
+
+    return results

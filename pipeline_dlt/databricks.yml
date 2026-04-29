@@ -35,6 +35,46 @@ variables:
   root_prefix:
     description: Prefixe du chemin racine de deploiement dans le workspace
     default: /Workspace/Shared/.bundle
+  # -- External Locations (noms des objets Unity Catalog) --
+  ext_loc_checkpoints:
+    description: Nom de l'External Location pour les checkpoints streaming
+    default: checkpoints
+  ext_loc_bronze:
+    description: Nom de l'External Location pour le schema bronze
+    default: bronze
+  ext_loc_silver:
+    description: Nom de l'External Location pour le schema silver
+    default: silver
+  ext_loc_gold:
+    description: Nom de l'External Location pour le schema gold
+    default: gold
+  ext_loc_landing_profiles:
+    description: Nom de l'External Location pour les profils de rectification
+    default: landing_rsms_profiles
+  ext_loc_landing_refs:
+    description: Nom de l'External Location pour les referentiels CSV
+    default: landing_rsms_refs
+  # -- Storage Credential (parametres Azure pour evolution future) --
+  storage_credential_name:
+    description: Nom du Storage Credential Unity Catalog
+    default: landing
+  azure_subscription_id:
+    description: Azure Subscription ID (UUID) pour l'Access Connector
+    default: ""
+  azure_resource_group:
+    description: Azure Resource Group contenant l'Access Connector
+    default: ""
+  azure_access_connector_name:
+    description: Nom de l'Azure Databricks Access Connector
+    default: ""
+  full_refresh:
+    description: "Lancer les pipelines en full refresh (true/false). Ne s'applique qu'au run courant."
+    default: "false"
+
+# Include rsms/ infrastructure module in the bundle
+sync:
+  include:
+    - "rsms/**"
 
 targets:
   dev:
@@ -218,7 +258,34 @@ resources:
             data_security_mode: USER_ISOLATION
 
       tasks:
+        - task_key: infra_setup
+          job_cluster_key: audit_cluster
+          timeout_seconds: 300
+          notebook_task:
+            notebook_path: ./project_setup.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              volume_catalog: ${var.volume_catalog}
+              volume_schema: ${var.volume_schema}
+              volume_ref: ${var.volume_ref}
+              volume_profiles: ${var.volume_profiles}
+              landing_subfolder: ${var.landing_subfolder}
+              checkpoint_storage_account: ${var.checkpoint_storage_account}
+              checkpoint_container: ${var.checkpoint_container}
+              ext_loc_checkpoints: ${var.ext_loc_checkpoints}
+              ext_loc_bronze: ${var.ext_loc_bronze}
+              ext_loc_silver: ${var.ext_loc_silver}
+              ext_loc_gold: ${var.ext_loc_gold}
+              ext_loc_landing_profiles: ${var.ext_loc_landing_profiles}
+              ext_loc_landing_refs: ${var.ext_loc_landing_refs}
+              storage_credential_name: ${var.storage_credential_name}
+              azure_subscription_id: ${var.azure_subscription_id}
+              azure_resource_group: ${var.azure_resource_group}
+              azure_access_connector_name: ${var.azure_access_connector_name}
+
         - task_key: audit_setup
+          depends_on:
+            - task_key: infra_setup
           job_cluster_key: audit_cluster
           timeout_seconds: 600
           notebook_task:
@@ -234,6 +301,7 @@ resources:
           timeout_seconds: 3600
           pipeline_task:
             pipeline_id: ${resources.pipelines.rsms_dlt_bronze.id}
+            full_refresh: ${var.full_refresh}
 
         - task_key: dlt_silver
           depends_on:
@@ -241,6 +309,7 @@ resources:
           timeout_seconds: 3600
           pipeline_task:
             pipeline_id: ${resources.pipelines.rsms_dlt_silver.id}
+            full_refresh: ${var.full_refresh}
 
         - task_key: dlt_gold
           depends_on:
@@ -248,6 +317,7 @@ resources:
           timeout_seconds: 3600
           pipeline_task:
             pipeline_id: ${resources.pipelines.rsms_dlt_gold.id}
+            full_refresh: ${var.full_refresh}
 
         - task_key: audit_validation
           depends_on:
