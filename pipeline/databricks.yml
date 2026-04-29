@@ -67,9 +67,6 @@ variables:
   azure_access_connector_name:
     description: Nom de l'Azure Databricks Access Connector
     default: ""
-  full_refresh:
-    description: "Lancer les pipelines en full refresh (true/false). Ne s'applique qu'au run courant."
-    default: "false"
 
 # Ensure mocks/ test files (.py, .md) and rsms/ package are included in the bundle
 sync:
@@ -212,7 +209,6 @@ resources:
               azure_subscription_id: ${var.azure_subscription_id}
               azure_resource_group: ${var.azure_resource_group}
               azure_access_connector_name: ${var.azure_access_connector_name}
-              full_refresh: ${var.full_refresh}
           timeout_seconds: 600
 
         - task_key: bronze
