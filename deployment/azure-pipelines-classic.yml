@@ -85,8 +85,18 @@ stages:
           ${{ else }}:
             vmImage: ubuntu-latest
         steps:
+          # Install CLI -- Windows
+          - powershell: |
+              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+              $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+              Invoke-Expression $installScript
+            displayName: "Install Databricks CLI (Windows)"
+            condition: eq(variables['Agent.OS'], 'Windows_NT')
+          # Install CLI -- Linux
           - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-            displayName: "Install Databricks CLI"
+            displayName: "Install Databricks CLI (Linux)"
+            condition: ne(variables['Agent.OS'], 'Windows_NT')
+          # Validate
           - script: |
               cd pipeline
               databricks bundle validate -t $(BUNDLE_TARGET)
@@ -135,8 +145,18 @@ stages:
             deploy:
               steps:
                 - checkout: self
+                # Install CLI -- Windows
+                - powershell: |
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+                    Invoke-Expression $installScript
+                  displayName: "Install Databricks CLI (Windows)"
+                  condition: eq(variables['Agent.OS'], 'Windows_NT')
+                # Install CLI -- Linux
                 - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-                  displayName: "Install Databricks CLI"
+                  displayName: "Install Databricks CLI (Linux)"
+                  condition: ne(variables['Agent.OS'], 'Windows_NT')
+                # Deploy
                 - script: |
                     cd pipeline
                     databricks bundle deploy -t $(BUNDLE_TARGET)
@@ -182,11 +202,21 @@ stages:
             vmImage: ubuntu-latest
         timeoutInMinutes: 180
         steps:
+          # Install CLI -- Windows
+          - powershell: |
+              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+              $installScript = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/databricks/setup-cli/main/install.ps1" -UseBasicParsing).Content
+              Invoke-Expression $installScript
+            displayName: "Install Databricks CLI (Windows)"
+            condition: eq(variables['Agent.OS'], 'Windows_NT')
+          # Install CLI -- Linux
           - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-            displayName: "Install Databricks CLI"
+            displayName: "Install Databricks CLI (Linux)"
+            condition: ne(variables['Agent.OS'], 'Windows_NT')
+          # Run
           - script: |
               cd pipeline
-              echo "Running RSMS Classic Pipeline (setup -> bronze -> silver -> gold -> tests)..."
+              echo Running RSMS Classic Pipeline (setup -> bronze -> silver -> gold -> tests)...
               databricks bundle run -t $(BUNDLE_TARGET) rsms_classic_pipeline
             displayName: "Run RSMS_Classic_Pipeline"
             env:
