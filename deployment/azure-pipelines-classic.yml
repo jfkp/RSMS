@@ -98,7 +98,7 @@ stages:
             displayName: "Install Databricks CLI (Windows)"
             condition: eq(variables['Agent.OS'], 'Windows_NT')
           # Install CLI -- Linux
-          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+          - script: sudo curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
             displayName: "Install Databricks CLI (Linux)"
             condition: ne(variables['Agent.OS'], 'Windows_NT')
           # Validate
@@ -163,7 +163,7 @@ stages:
                   displayName: "Install Databricks CLI (Windows)"
                   condition: eq(variables['Agent.OS'], 'Windows_NT')
                 # Install CLI -- Linux
-                - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+                - script: sudo curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
                   displayName: "Install Databricks CLI (Linux)"
                   condition: ne(variables['Agent.OS'], 'Windows_NT')
                 # Deploy
@@ -225,7 +225,7 @@ stages:
             displayName: "Install Databricks CLI (Windows)"
             condition: eq(variables['Agent.OS'], 'Windows_NT')
           # Install CLI -- Linux
-          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+          - script: sudo curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
             displayName: "Install Databricks CLI (Linux)"
             condition: ne(variables['Agent.OS'], 'Windows_NT')
           # Run
