@@ -81,7 +81,7 @@ stages:
       - job: Validate
         pool:
           ${{ if eq(parameters.environment, 'dev') }}:
-            name: 'Self-Hosted'
+            name: 'Default'
           ${{ else }}:
             vmImage: ubuntu-latest
         steps:
