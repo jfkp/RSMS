@@ -79,7 +79,7 @@ def read_raw_table_stream(path, filename, table_python_schema, delimiter=";", ch
     return df
 
 
-def read_raw_table_stream_infer(path, filename, checkpoint_path, db_schema, table_name, delimiter=";", schema_hints=None, max_files_per_trigger=None, use_managed_file_events=True):
+def read_raw_table_stream_infer(path, filename, checkpoint_path, db_schema, table_name, delimiter=";", schema_hints=None, max_files_per_trigger=None):
     """Reads a CSV file using Auto Loader with schema inference, schema evolution, and rescued data column.
 
     Args:
@@ -93,7 +93,6 @@ def read_raw_table_stream_infer(path, filename, checkpoint_path, db_schema, tabl
                       Applied via try_cast after inference to correct specific columns
         max_files_per_trigger: Maximum number of files to process per micro-batch (default: None = all available files).
                                Useful to control throughput and memory usage in continuous mode.
-        use_managed_file_events: If True, use managed file events for file discovery (default: True)
 
     Returns:
         Streaming DataFrame with inferred column types, schema evolution,
@@ -120,11 +119,6 @@ def read_raw_table_stream_infer(path, filename, checkpoint_path, db_schema, tabl
     if max_files_per_trigger is not None:
         reader = reader.option("cloudFiles.maxFilesPerTrigger", str(max_files_per_trigger))
         print(f"  Max files per trigger: {max_files_per_trigger}")
-
-    # Use managed file events if enabled on the external location
-    if use_managed_file_events:
-        reader = reader.option("cloudFiles.useManagedFileEvents", "true")
-        print("  Using managed file events for file discovery")
 
     df = reader.load(path)
 
@@ -340,7 +334,7 @@ def load_all_raw_tables_stream(catalog, db_schema, path, checkpoint_path, delimi
         print(f"An error occurred while loading raw tables: {e}")
 
 
-def read_raw_profile_rectifications(catalog, path, filename, checkpoint_path, table_name="raw_profiles", db_schema="bronze", delimiter=",", clean_checkpoints=False, max_files_per_trigger=None, use_managed_file_events=True):
+def read_raw_profile_rectifications(catalog, path, filename, checkpoint_path, table_name="raw_profiles", db_schema="bronze", delimiter=",", clean_checkpoints=False, max_files_per_trigger=None):
     """Reads profile rectification CSV data and returns a sanitized streaming DataFrame.
 
     Steps:
@@ -359,7 +353,6 @@ def read_raw_profile_rectifications(catalog, path, filename, checkpoint_path, ta
         delimiter: CSV delimiter character (default: ',')
         clean_checkpoints: If True, delete schema location and checkpoint before reading (default: False)
         max_files_per_trigger: Max number of files to process per micro-batch (default: None = all available)
-        use_managed_file_events: If True, use managed file events for file discovery (default: True)
 
     Returns:
         Sanitized streaming DataFrame (df_clean)
@@ -419,8 +412,7 @@ def read_raw_profile_rectifications(catalog, path, filename, checkpoint_path, ta
         print("Step 3: Reading CSV with Auto Loader (schema inference)...")
         df_raw = read_raw_table_stream_infer(
             path, filename, checkpoint_path, db_schema, table_name, delimiter,
-            max_files_per_trigger=max_files_per_trigger,
-            use_managed_file_events=use_managed_file_events
+            max_files_per_trigger=max_files_per_trigger
         )
 
         # Step 4: Sanitize column names
