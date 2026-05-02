@@ -111,104 +111,155 @@ def read_silver_profile_tables(catalog, checkpoint_path=None, source_table="raw_
 
 
 def write_silver_profile_tables(df_rectification, df_operations, catalog, checkpoint_path, target_schema="silver", continuous=False, processing_time="30 seconds"):
-    """Writes two streaming DataFrames to silver Delta tables in append mode.
+    """Ecrit deux streaming DataFrames dans les tables silver Delta via foreachBatch + MERGE (upsert).
 
-    Supports two modes:
-    - continuous=False (default): Uses availableNow trigger, processes all data and stops.
-      Returns a tuple of batch DataFrames read back for inspection.
-    - continuous=True: Uses processingTime trigger, keeps running to detect new data from bronze.
-      Returns a tuple of active streaming query objects.
+    Protege contre les doublons en cas de retraitement (suppression de checkpoints,
+    fichiers recharges en bronze, etc.) grace au MERGE sur cles naturelles.
+
+    Cles de MERGE :
+        - silver_profiles_rectification : (Numero_Cylindre, Numero_Montage, Profil_Apres_Rectification__Index)
+        - silver_profiles_operations : (Numero_Cylindre, Numero_Montage)
+
+    Avant chaque MERGE :
+        - Filtrage des lignes avec merge keys NULL
+        - Deduplication sur les merge keys (dropDuplicates)
+
+    Modes supportes :
+        - continuous=False (defaut) : trigger availableNow, traite tout puis s'arrete.
+          Retourne un tuple de DataFrames batch relus pour inspection.
+        - continuous=True : trigger processingTime, tourne en continu.
+          Retourne un tuple de StreamingQuery actifs.
 
     Args:
-        df_rectification: Streaming DataFrame (measurements + Numero_Montage + Numero_Cylindre)
-        df_operations: Streaming DataFrame (metadata columns)
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-        checkpoint_path: Base path for streaming checkpoints
-        target_schema: Target schema for silver tables (default: 'silver')
-        continuous: If True, streams run continuously (default: False)
-        processing_time: Trigger interval for continuous mode (default: '30 seconds')
+        df_rectification: Streaming DataFrame (mesures + Numero_Montage + Numero_Cylindre)
+        df_operations: Streaming DataFrame (colonnes metadata operations)
+        catalog: Nom du Unity Catalog (ex: 'fe_med_prd')
+        checkpoint_path: Chemin de base pour les checkpoints streaming
+        target_schema: Schema cible pour les tables silver (defaut: 'silver')
+        continuous: Si True, les streams tournent en continu (defaut: False)
+        processing_time: Intervalle de trigger en mode continu (defaut: '30 seconds')
 
     Returns:
-        - continuous=False: Tuple of (df_rectification, df_operations) batch DataFrames
-        - continuous=True: Tuple of (rect_query, ops_query) active StreamingQuery objects
+        - continuous=False: Tuple de (df_rectification, df_operations) DataFrames batch
+        - continuous=True: Tuple de (rect_query, ops_query) StreamingQuery actifs
     """
     spark = get_spark()
     try:
 
-        rect_table = f"`{catalog}`.`{target_schema}`.`silver_profiles_rectification`"
-        ops_table = f"`{catalog}`.`{target_schema}`.`silver_profiles_operations`"
+        rect_table_name = f"{catalog}.{target_schema}.silver_profiles_rectification"
+        ops_table_name = f"{catalog}.{target_schema}.silver_profiles_operations"
 
         rect_checkpoint = f"{checkpoint_path}/{target_schema}/silver_profiles_rectification/checkpoint"
         ops_checkpoint = f"{checkpoint_path}/{target_schema}/silver_profiles_operations/checkpoint"
 
-        if continuous:
-            print(f"Starting CONTINUOUS streams to silver (interval: {processing_time})...")
+        # -- Cles de MERGE pour chaque table --
+        rect_merge_keys = ["Numero_Cylindre", "Numero_Montage", "Profil_Apres_Rectification__Index"]
+        ops_merge_keys = ["Numero_Cylindre", "Numero_Montage"]
 
-            print(f"  Starting operations stream to {ops_table}...")
+        def _make_merge_batch(full_target, merge_keys):
+            """Cree une fonction foreachBatch qui fait un MERGE (upsert) dans la table cible."""
+
+            def _process_batch(batch_df, batch_id):
+                if batch_df.isEmpty():
+                    print(f"  Batch {batch_id}: vide, skip.")
+                    return
+
+                # Filtrer les lignes avec merge keys NULL (evite ambiguite NULL=NULL)
+                df_clean = batch_df
+                for key in merge_keys:
+                    df_clean = df_clean.filter(F.col(key).isNotNull())
+
+                # Dedupliquer sur les merge keys (garde la derniere occurrence)
+                df_clean = df_clean.dropDuplicates(merge_keys)
+
+                if df_clean.isEmpty():
+                    print(f"  Batch {batch_id}: aucune ligne valide apres filtrage NULL, skip.")
+                    return
+
+                # MERGE (upsert) dans la table cible
+                if spark.catalog.tableExists(full_target):
+                    dt = DeltaTable.forName(spark, full_target)
+                    condition = " AND ".join(
+                        [f"target.`{k}` = source.`{k}`" for k in merge_keys]
+                    )
+                    (dt.alias("target")
+                        .merge(df_clean.alias("source"), condition)
+                        .whenMatchedUpdateAll()
+                        .whenNotMatchedInsertAll()
+                        .execute())
+                else:
+                    # Premier run : creation de la table
+                    df_clean.write.format("delta").saveAsTable(full_target)
+
+                count = spark.read.table(full_target).count()
+                print(f"  \u2713 Batch {batch_id}: merge dans {full_target} ({count} lignes total)")
+
+            return _process_batch
+
+        if continuous:
+            print(f"Demarrage des streams CONTINUS vers silver (intervalle: {processing_time})...")
+
+            # -- Stream operations (MERGE) --
+            print(f"  Demarrage stream operations vers {ops_table_name}...")
             ops_query = (df_operations.writeStream
-                .format("delta")
-                .outputMode("append")
+                .foreachBatch(_make_merge_batch(ops_table_name, ops_merge_keys))
                 .queryName("write_silver_profiles_operations")
                 .trigger(processingTime=processing_time)
                 .option("checkpointLocation", ops_checkpoint)
-                .option("mergeSchema", "true")
-                .toTable(ops_table)
+                .start()
             )
 
-            print(f"  Starting rectification stream to {rect_table}...")
+            # -- Stream rectification (MERGE) --
+            print(f"  Demarrage stream rectification vers {rect_table_name}...")
             rect_query = (df_rectification.writeStream
-                .format("delta")
-                .outputMode("append")
+                .foreachBatch(_make_merge_batch(rect_table_name, rect_merge_keys))
                 .queryName("write_silver_profiles_rectification")
                 .trigger(processingTime=processing_time)
                 .option("checkpointLocation", rect_checkpoint)
-                .option("mergeSchema", "true")
-                .toTable(rect_table)
+                .start()
             )
 
-            print("Both silver streams are running. They will pick up new data from bronze automatically.")
-            print("Use query.stop() to stop, or query.awaitTermination() to block.")
+            print("Les deux streams silver tournent. Ils detecteront les nouvelles donnees du bronze.")
+            print("Utilisez query.stop() pour arreter, ou query.awaitTermination() pour bloquer.")
             print("************************************")
             return rect_query, ops_query
         else:
-            # Write operations stream
-            print(f"Writing operations to {ops_table}...")
+            # -- Mode availableNow : traite tout puis s'arrete --
+
+            # Ecriture operations (MERGE)
+            print(f"Ecriture operations vers {ops_table_name} (MERGE)...")
             ops_query = (df_operations.writeStream
-                .format("delta")
-                .outputMode("append")
+                .foreachBatch(_make_merge_batch(ops_table_name, ops_merge_keys))
                 .queryName("write_silver_profiles_operations")
                 .trigger(availableNow=True)
                 .option("checkpointLocation", ops_checkpoint)
-                .option("mergeSchema", "true")
-                .toTable(ops_table)
+                .start()
             )
             ops_query.awaitTermination()
 
-            # Write rectification stream
-            print(f"Writing rectification to {rect_table}...")
+            # Ecriture rectification (MERGE)
+            print(f"Ecriture rectification vers {rect_table_name} (MERGE)...")
             rect_query = (df_rectification.writeStream
-                .format("delta")
-                .outputMode("append")
+                .foreachBatch(_make_merge_batch(rect_table_name, rect_merge_keys))
                 .queryName("write_silver_profiles_rectification")
                 .trigger(availableNow=True)
                 .option("checkpointLocation", rect_checkpoint)
-                .option("mergeSchema", "true")
-                .toTable(rect_table)
+                .start()
             )
             rect_query.awaitTermination()
 
-            # Read back as batch for inspection
-            df_rect_batch = spark.read.table(f"{catalog}.{target_schema}.silver_profiles_rectification")
-            df_ops_batch = spark.read.table(f"{catalog}.{target_schema}.silver_profiles_operations")
+            # Relecture batch pour inspection
+            df_rect_batch = spark.read.table(rect_table_name)
+            df_ops_batch = spark.read.table(ops_table_name)
 
-            print(f"  Rectification: {df_rect_batch.count()} rows written.")
-            print(f"  Operations: {df_ops_batch.count()} rows written.")
-            print("Silver tables loaded successfully.")
+            print(f"  Rectification: {df_rect_batch.count()} lignes apres MERGE.")
+            print(f"  Operations: {df_ops_batch.count()} lignes apres MERGE.")
+            print("Tables silver chargees avec succes (mode MERGE).")
             print("************************************")
             return df_rect_batch, df_ops_batch
 
     except Exception as e:
-        print(f"An error occurred while writing silver tables: {e}")
+        print(f"Erreur lors de l'ecriture des tables silver: {e}")
         raise
 
 
