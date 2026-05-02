@@ -1,8 +1,33 @@
 """Silver transformation functions for promoting bronze reference tables."""
 
 from pyspark.sql import functions as F
+from pyspark.sql.window import Window
 from rsms._spark import get_spark
 from rsms.utils import remove_Dups, handle_NULLs
+
+
+def _dedup_by_key(df, partition_col, order_cols):
+    """Deduplique un DataFrame en gardant la ligne la plus recente par cle metier.
+
+    Utilise ROW_NUMBER() OVER (PARTITION BY partition_col ORDER BY order_cols DESC)
+    et ne garde que rank = 1.
+
+    Args:
+        df: DataFrame source
+        partition_col: Colonne de cle metier (ex: 'Numero_Cylindre')
+        order_cols: Liste de colonnes pour le tri DESC (ex: ['DateLastModification', 'Id'])
+
+    Returns:
+        DataFrame deduplique (1 ligne par cle metier)
+    """
+    window_spec = Window.partitionBy(partition_col).orderBy(
+        *[F.col(c).desc() for c in order_cols]
+    )
+    return (df
+        .withColumn("_rn", F.row_number().over(window_spec))
+        .filter(F.col("_rn") == 1)
+        .drop("_rn")
+    )
 
 
 def transform_stands(df):
@@ -16,6 +41,8 @@ def transform_stands(df):
         .withColumnRenamed("BusinessId", "Stand_Business_Id")
         .withColumnRenamed("SAPCode", "Stand_SAP_Code")
     )
+    # Dedup sur cle metier : 1 ligne par Stand_Name (garde le plus recent Id)
+    df = _dedup_by_key(df, "Stand_Name", ["Id"])
     return df
 
 
@@ -28,6 +55,7 @@ def transform_mounts(df):
         .withColumn("TonCoilToProduce", F.col("TonCoilToProduce").cast("double"))
         .withColumn("TonCoilProduced", F.col("TonCoilProduced").cast("double"))
     )
+    # Mounts : Id est deja la cle metier, pas de dedup supplementaire necessaire
     return df
 
 
@@ -41,6 +69,8 @@ def transform_manufacturers(df):
         .withColumnRenamed("GlobalDisplayText", "Manufacturer_Global_Name")
         .withColumnRenamed("SAPCode", "Manufacturer_SAP_Code")
     )
+    # Dedup sur cle metier : 1 ligne par Manufacturer_Global_Name (garde le plus recent Id)
+    df = _dedup_by_key(df, "Manufacturer_Global_Name", ["Id"])
     return df
 
 
@@ -54,6 +84,8 @@ def transform_machines(df):
         .withColumnRenamed("GlobalDisplayText", "Machine_Global_Name")
         .withColumnRenamed("SAPCode", "Machine_SAP_Code")
     )
+    # Dedup sur cle metier : 1 ligne par Machine_Name (garde le plus recent Id)
+    df = _dedup_by_key(df, "Machine_Name", ["Id"])
     return df
 
 
@@ -68,6 +100,9 @@ def transform_cylinders(df):
         .withColumn("SAPMinimeterValue", F.col("SAPMinimeterValue").cast("double"))
         .withColumnRenamed("BusinessItemIdentifier", "Numero_Cylindre")
     )
+    # Dedup sur cle metier : 1 ligne par Numero_Cylindre
+    # Priorite : DateLastModification la plus recente, puis Id le plus eleve
+    df = _dedup_by_key(df, "Numero_Cylindre", ["DateLastModification", "Id"])
     return df
 
 
