@@ -142,7 +142,6 @@ resources:
         layer: medallion
         type: classic
       max_concurrent_runs: 1
-      timeout_seconds: 2400
       trigger:
         file_arrival:
           url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}/
@@ -211,7 +210,6 @@ resources:
               azure_subscription_id: ${var.azure_subscription_id}
               azure_resource_group: ${var.azure_resource_group}
               azure_access_connector_name: ${var.azure_access_connector_name}
-          timeout_seconds: 600
 
         - task_key: bronze
           depends_on:
@@ -231,7 +229,6 @@ resources:
               ext_loc_checkpoints: ${var.ext_loc_checkpoints}
               ext_loc_landing_profiles: ${var.ext_loc_landing_profiles}
               ext_loc_landing_refs: ${var.ext_loc_landing_refs}
-          timeout_seconds: 1800
 
         - task_key: silver
           depends_on:
@@ -243,7 +240,6 @@ resources:
               catalog: ${var.catalog}
               checkpoint_storage_account: ${var.checkpoint_storage_account}
               checkpoint_container: ${var.checkpoint_container}
-          timeout_seconds: 3600
 
         - task_key: gold
           depends_on:
@@ -253,7 +249,6 @@ resources:
             notebook_path: ./load_to_gold.ipynb
             base_parameters:
               catalog: ${var.catalog}
-          timeout_seconds: 1800
 
         - task_key: tests
           depends_on:
@@ -264,4 +259,3 @@ resources:
             base_parameters:
               catalog: ${var.catalog}
               test_scope: real
-          timeout_seconds: 1800
