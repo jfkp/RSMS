@@ -99,7 +99,8 @@ def create_storage_credential_if_not_exists(
 def create_catalog_if_not_exists(catalog):
     """Creates the Unity Catalog if it doesn't exist.
 
-    Requires CREATE CATALOG privilege on the metastore.
+    First checks existence via SHOW CATALOGS to avoid requiring
+    CREATE CATALOG privilege when the catalog already exists.
 
     Args:
         catalog: Name of the catalog to create (e.g., 'fe_med_prd')
@@ -109,14 +110,24 @@ def create_catalog_if_not_exists(catalog):
     """
     spark = get_spark()
     try:
+        # Check if it already exists (ne requiert pas CREATE CATALOG)
+        existing = [row.catalog for row in spark.sql("SHOW CATALOGS").collect()]
+        if catalog in existing:
+            print(f"  \u2713 Catalog '{catalog}' existe deja")
+            return True
+
+        # N'existe pas -> tenter la creation
         spark.sql(f"CREATE CATALOG IF NOT EXISTS `{catalog}`")
-        print(f"  \u2713 Catalog '{catalog}' OK")
+        print(f"  \u2713 Catalog '{catalog}' cree")
         return True
     except Exception as e:
         if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
             print(f"  \u26a0\ufe0f Catalog '{catalog}' — permission insuffisante pour creer.")
             print(f"     Demander a un admin: GRANT CREATE CATALOG ON METASTORE TO `<user>`")
             return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Catalog '{catalog}' existe deja")
+            return True
         raise
 
 
@@ -556,6 +567,5 @@ def create_all_tables(catalog, db_schema, prefix):
         for base_name, table_python_schema in tables:
             table_name = f"{prefix}_{base_name}"
             create_Table(table_name, catalog, db_schema, table_python_schema)
-        print(f"All {prefix} tables created successfully.")
     except Exception as e:
-        print(f"An error occurred while creating {prefix} tables: {e}")
+        print(f"An error occurred while creating tables: {e}")
