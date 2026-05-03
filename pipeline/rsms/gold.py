@@ -121,158 +121,92 @@ def stream_to_gold(
 # GOLD VIEWS — Analytical views from silver_operations_enriched
 # =============================================================================
 
-def create_gold_cylinder_views(catalog, source_schema="silver", target_schema="gold"):
-    """Creates one gold view per cylinder from silver tables.
 
-    Queries distinct Numero_Cylindre from silver operations,
-    then creates a view per cylinder joining operations + rectification.
+def create_vw_gold_operations(catalog, source_schema="silver", target_schema="gold"):
+    """Creates the gold operations view — 1 row per (Numero_Cylindre, Numero_Montage).
+
+    Reads directly from silver_profiles_operations without joining profiles.
+    Eliminates the 1:N multiplication issue of the former vw_cylinder_* views.
 
     Args:
         catalog: Unity Catalog name (e.g., 'fe_med_prd')
-        source_schema: Source schema containing silver tables (default: 'silver')
+        source_schema: Source schema (default: 'silver')
         target_schema: Target schema for gold views (default: 'gold')
 
     Returns:
-        List of created view names
+        Full view name
     """
     spark = get_spark()
-    try:
-        ops_table = f"{catalog}.{source_schema}.silver_profiles_operations"
-        rect_table = f"{catalog}.{source_schema}.silver_profiles_rectification"
+    full_view = f"`{catalog}`.`{target_schema}`.`vw_gold_operations`"
+    ops_table = f"{catalog}.{source_schema}.silver_profiles_operations"
 
-        # Get distinct cylinder numbers
-        cylinders = (
-            spark.read.table(ops_table)
-            .select("Numero_Cylindre")
-            .distinct()
-            .filter("Numero_Cylindre IS NOT NULL")
-            .collect()
-        )
-        print(f"Found {len(cylinders)} distinct cylinder(s) in {ops_table}")
-
-        created_views = []
-        for row in cylinders:
-            cylinder = row["Numero_Cylindre"]
-
-            # Sanitize cylinder name for view naming
-            safe_name = re.sub(r'[^a-zA-Z0-9]', '_', cylinder.strip())
-            safe_name = re.sub(r'_+', '_', safe_name).strip('_')
-            view_name = f"vw_cylinder_{safe_name}"
-            full_view = f"`{catalog}`.`{target_schema}`.`{view_name}`"
-
-            # Escape single quotes in cylinder name for SQL
-            escaped_cylinder = cylinder.replace("'", "''")
-
-            create_sql = f"""
-            CREATE OR REPLACE VIEW {full_view} AS
-            SELECT
-                o.Numero_Cylindre,
-                o.Numero_Montage,
-                o.Fabricant,
-                o.Cage_Associee,
-                o.Rectifieuse,
-                o.Rectifieuse_Precedente,
-                o.Date_Debut_Operation,
-                o.Date_Fin_Operation,
-                o.Date_Profil_Apres_Rectification,
-                o.Diametre_Centre_Rectification_Precedente,
-                o.Diametre_Centre_Avant_Operation,
-                o.Diametre_Centre_Apres_Operation,
-                o.Usure_Totale,
-                o.Usure_Normale,
-                o.Usure_Anormale,
-                o.Rectification_Totale,
-                o.Rectification_Normale,
-                o.Rectification_Anormale,
-                r.Profil_Apres_Rectification__Index,
-                r.Profil_Apres_Rectification_Position_Cylindre_mm,
-                r.Profil_Apres_Rectification__Rectification,
-                r.Profil_Apres_Rectification__Deviation,
-                r.Profil_Avant_Rectification__Index,
-                r.Profil_Avant_Rectification_Position_Cylindre_mm,
-                r.Profil_Avant_Rectification__Rectification,
-                r.Profil_Avant_Rectification__Deviation
-            FROM {catalog}.{source_schema}.silver_profiles_operations o
-            INNER JOIN {catalog}.{source_schema}.silver_profiles_rectification r
-                ON o.Numero_Cylindre = r.Numero_Cylindre
-                AND o.Numero_Montage = r.Numero_Montage
-            WHERE o.Numero_Cylindre = '{escaped_cylinder}'
-            ORDER BY
-                o.Numero_Montage,
-                r.Profil_Avant_Rectification__Index ASC,
-                r.Profil_Apres_Rectification__Index DESC
-            """
-
-            spark.sql(create_sql)
-            created_views.append(full_view)
-            print(f"  \u2713 Created {full_view} for cylinder '{cylinder}'")
-
-        print(f"\nCreated {len(created_views)} gold view(s) successfully.")
-        print("************************************")
-        return created_views
-
-    except Exception as e:
-        print(f"An error occurred while creating gold cylinder views: {e}")
-        raise
+    print(f"Creating {full_view}...")
+    spark.sql(f"""
+        CREATE OR REPLACE VIEW {full_view} AS
+        SELECT
+            Numero_Cylindre,
+            Numero_Montage,
+            Fabricant,
+            Cage_Associee,
+            Rectifieuse,
+            Rectifieuse_Precedente,
+            Date_Debut_Operation,
+            Date_Fin_Operation,
+            Date_Profil_Apres_Rectification,
+            Diametre_Centre_Rectification_Precedente,
+            Diametre_Centre_Avant_Operation,
+            Diametre_Centre_Apres_Operation,
+            Usure_Totale,
+            Usure_Normale,
+            Usure_Anormale,
+            Rectification_Totale,
+            Rectification_Normale,
+            Rectification_Anormale
+        FROM {ops_table}
+        ORDER BY Numero_Cylindre, Date_Debut_Operation
+    """)
+    print(f"  \u2713 {full_view} created (1 row per operation)")
+    return full_view
 
 
-def create_gold_all_cylinders_view(catalog, source_schema="silver", target_schema="gold"):
-    """Creates a single gold view for all cylinders."""
+def create_vw_gold_profiles(catalog, source_schema="silver", target_schema="gold"):
+    """Creates the gold profiles view — 1 row per profile measurement point.
+
+    Reads directly from silver_profiles_rectification.
+    FK to vw_gold_operations via (Numero_Cylindre, Numero_Montage).
+
+    Args:
+        catalog: Unity Catalog name (e.g., 'fe_med_prd')
+        source_schema: Source schema (default: 'silver')
+        target_schema: Target schema for gold views (default: 'gold')
+
+    Returns:
+        Full view name
+    """
     spark = get_spark()
-    try:
-        ops_table = f"{catalog}.{source_schema}.silver_profiles_operations"
-        rect_table = f"{catalog}.{source_schema}.silver_profiles_rectification"
-        full_view = f"`{catalog}`.`{target_schema}`.`vw_cylinder_all`"
+    full_view = f"`{catalog}`.`{target_schema}`.`vw_gold_profiles`"
+    rect_table = f"{catalog}.{source_schema}.silver_profiles_rectification"
 
-        print(f"Creating global view {full_view}...")
+    print(f"Creating {full_view}...")
+    spark.sql(f"""
+        CREATE OR REPLACE VIEW {full_view} AS
+        SELECT
+            Numero_Cylindre,
+            Numero_Montage,
+            Profil_Apres_Rectification__Index,
+            Profil_Apres_Rectification_Position_Cylindre_mm,
+            Profil_Apres_Rectification__Rectification,
+            Profil_Apres_Rectification__Deviation,
+            Profil_Avant_Rectification__Index,
+            Profil_Avant_Rectification_Position_Cylindre_mm,
+            Profil_Avant_Rectification__Rectification,
+            Profil_Avant_Rectification__Deviation
+        FROM {rect_table}
+        ORDER BY Numero_Cylindre, Numero_Montage, Profil_Apres_Rectification__Index
+    """)
+    print(f"  \u2713 {full_view} created (1 row per profile measurement point)")
+    return full_view
 
-        spark.sql(f"""
-            CREATE OR REPLACE VIEW {full_view} AS
-            SELECT
-                o.Numero_Cylindre,
-                o.Numero_Montage,
-                o.Fabricant,
-                o.Cage_Associee,
-                o.Rectifieuse,
-                o.Rectifieuse_Precedente,
-                o.Date_Debut_Operation,
-                o.Date_Fin_Operation,
-                o.Date_Profil_Apres_Rectification,
-                o.Diametre_Centre_Rectification_Precedente,
-                o.Diametre_Centre_Avant_Operation,
-                o.Diametre_Centre_Apres_Operation,
-                o.Usure_Totale,
-                o.Usure_Normale,
-                o.Usure_Anormale,
-                o.Rectification_Totale,
-                o.Rectification_Normale,
-                o.Rectification_Anormale,
-                r.Profil_Apres_Rectification__Index,
-                r.Profil_Apres_Rectification_Position_Cylindre_mm,
-                r.Profil_Apres_Rectification__Rectification,
-                r.Profil_Apres_Rectification__Deviation,
-                r.Profil_Avant_Rectification__Index,
-                r.Profil_Avant_Rectification_Position_Cylindre_mm,
-                r.Profil_Avant_Rectification__Rectification,
-                r.Profil_Avant_Rectification__Deviation
-            FROM {ops_table} o
-            INNER JOIN {rect_table} r
-                ON o.Numero_Cylindre = r.Numero_Cylindre
-                AND o.Numero_Montage = r.Numero_Montage
-            ORDER BY
-                o.Numero_Cylindre,
-                o.Numero_Montage,
-                r.Profil_Apres_Rectification__Index ASC,
-                r.Profil_Avant_Rectification__Index ASC
-        """)
-
-        print(f"  \u2713 Created {full_view}")
-        print("************************************")
-        return full_view
-
-    except Exception as e:
-        print(f"An error occurred while creating the global cylinder view: {e}")
-        raise
 
 
 def create_vw_gold_wear_by_stand(catalog):

@@ -29,8 +29,11 @@ def validate_gold_views_exist(catalog):
     cat = catalog
     return spark.sql(f"""
     WITH counts AS (
-      SELECT 'vw_cylinder_all' AS table_name, COUNT(*) AS total_rows
-      FROM {cat}.gold.vw_cylinder_all
+      SELECT 'vw_gold_operations' AS table_name, COUNT(*) AS total_rows
+      FROM {cat}.gold.vw_gold_operations
+      UNION ALL
+      SELECT 'vw_gold_profiles', COUNT(*)
+      FROM {cat}.gold.vw_gold_profiles
       UNION ALL
       SELECT 'vw_gold_wear_by_stand', COUNT(*)
       FROM {cat}.gold.vw_gold_wear_by_stand
@@ -80,9 +83,21 @@ def validate_gold_uniqueness(catalog):
     spark = get_spark()
     cat = catalog
     return spark.sql(f"""
-    WITH wear_stand AS (
-      SELECT 'vw_gold_wear_by_stand' AS table_name, 'Cage_Associee' AS column_name,
-        COUNT(*) AS total_rows, COUNT(DISTINCT Cage_Associee) AS distinct_keys
+    WITH ops_key AS (
+      SELECT 'vw_gold_operations' AS table_name, '(Numero_Cylindre, Numero_Montage)' AS column_name,
+        COUNT(*) AS total_rows,
+        COUNT(DISTINCT CONCAT(Numero_Cylindre, '|', CAST(Numero_Montage AS STRING))) AS distinct_keys
+      FROM {cat}.gold.vw_gold_operations
+    ),
+    profiles_key AS (
+      SELECT 'vw_gold_profiles', '(Numero_Cylindre, Numero_Montage, Index)',
+        COUNT(*),
+        COUNT(DISTINCT CONCAT(Numero_Cylindre, '|', CAST(Numero_Montage AS STRING), '|', CAST(Profil_Apres_Rectification__Index AS STRING)))
+      FROM {cat}.gold.vw_gold_profiles
+    ),
+    wear_stand AS (
+      SELECT 'vw_gold_wear_by_stand', 'Cage_Associee',
+        COUNT(*), COUNT(DISTINCT Cage_Associee)
       FROM {cat}.gold.vw_gold_wear_by_stand
     ),
     wear_manuf AS (
@@ -108,7 +123,9 @@ def validate_gold_uniqueness(catalog):
     SELECT table_name, column_name, total_rows, distinct_keys,
       CASE WHEN total_rows = distinct_keys THEN 'UNIQUE (1:1)' ELSE 'DOUBLONS (1:N)' END AS status
     FROM (
-      SELECT * FROM wear_stand
+      SELECT * FROM ops_key
+      UNION ALL SELECT * FROM profiles_key
+      UNION ALL SELECT * FROM wear_stand
       UNION ALL SELECT * FROM wear_manuf
       UNION ALL SELECT * FROM lifecycle
       UNION ALL SELECT * FROM mount_prod
@@ -432,20 +449,20 @@ def validate_gold_null_propagation(catalog):
     ),
     null_mount_tonnage AS (
       SELECT
-        '4. mount_production: tonnage_totale NOT NULL' AS relation,
-        'tonnage_totale IS NOT NULL' AS join_key,
+        '4. mount_production: tonnage_produit NOT NULL' AS relation,
+        'tonnage_produit IS NOT NULL' AS join_key,
         COUNT(*) AS total_keys,
-        SUM(CASE WHEN tonnage_totale IS NOT NULL THEN 1 ELSE 0 END) AS matched,
-        SUM(CASE WHEN tonnage_totale IS NULL THEN 1 ELSE 0 END) AS unmatched
+        SUM(CASE WHEN tonnage_produit IS NOT NULL THEN 1 ELSE 0 END) AS matched,
+        SUM(CASE WHEN tonnage_produit IS NULL THEN 1 ELSE 0 END) AS unmatched
       FROM {cat}.gold.vw_gold_mount_production
     ),
     null_machine_avg AS (
       SELECT
-        '5. machine_performance: avg_usure NOT NULL' AS relation,
-        'avg_usure IS NOT NULL' AS join_key,
+        '5. machine_performance: avg_rectification_totale NOT NULL' AS relation,
+        'avg_rectification_totale IS NOT NULL' AS join_key,
         COUNT(*) AS total_keys,
-        SUM(CASE WHEN avg_usure IS NOT NULL THEN 1 ELSE 0 END) AS matched,
-        SUM(CASE WHEN avg_usure IS NULL THEN 1 ELSE 0 END) AS unmatched
+        SUM(CASE WHEN avg_rectification_totale IS NOT NULL THEN 1 ELSE 0 END) AS matched,
+        SUM(CASE WHEN avg_rectification_totale IS NULL THEN 1 ELSE 0 END) AS unmatched
       FROM {cat}.gold.vw_gold_machine_performance
     )
     SELECT *, ROUND(matched * 100.0 / NULLIF(total_keys, 0), 1) AS match_pct FROM null_wear_stand
@@ -464,7 +481,7 @@ def validate_gold_null_propagation(catalog):
 def validate_gold_freshness(catalog, max_days=30):
     """G) Data freshness: verifie que les donnees gold sont recentes.
 
-    Verifie que le MAX des timestamps dans vw_cylinder_all est inferieur
+    Verifie que le MAX des timestamps dans vw_gold_operations est inferieur
     a max_days jours. Un ecart important signale un pipeline bloque.
 
     Args:
@@ -483,7 +500,7 @@ def validate_gold_freshness(catalog, max_days=30):
         MAX(Date_Fin_Operation) AS max_date_fin,
         DATEDIFF(CURRENT_DATE(), MAX(Date_Debut_Operation)) AS days_since_debut,
         DATEDIFF(CURRENT_DATE(), MAX(Date_Fin_Operation)) AS days_since_fin
-      FROM {cat}.gold.vw_cylinder_all
+      FROM {cat}.gold.vw_gold_operations
     )
     SELECT
       '1. Fraicheur Date_Debut_Operation' AS relation,
@@ -513,9 +530,9 @@ def validate_gold_cross_view_consistency(catalog):
     """H) Cross-view consistency: les agregats doivent etre coherents entre vues.
 
     Verifie que:
-    - SUM(nb_operations) dans wear_by_stand = COUNT(*) dans vw_cylinder_all
-    - SUM(nb_operations) dans wear_by_manufacturer = COUNT(*) dans vw_cylinder_all
-    - nb cylindres dans lifecycle = nb cylindres distincts dans vw_cylinder_all
+    - SUM(nb_operations) dans wear_by_stand = COUNT(*) dans vw_gold_operations
+    - SUM(nb_operations) dans wear_by_manufacturer = COUNT(*) dans vw_gold_operations
+    - nb cylindres dans lifecycle = nb cylindres distincts dans vw_gold_operations
 
     Args:
         catalog: Unity Catalog name (e.g., 'fe_med_prd')
@@ -531,7 +548,7 @@ def validate_gold_cross_view_consistency(catalog):
         COUNT(*) AS total_ops,
         COUNT(DISTINCT Numero_Cylindre) AS distinct_cylindres,
         COUNT(DISTINCT Numero_Montage) AS distinct_montages
-      FROM {cat}.gold.vw_cylinder_all
+      FROM {cat}.gold.vw_gold_operations
     ),
     sum_stand AS (
       SELECT COALESCE(SUM(nb_operations), 0) AS sum_ops
@@ -548,7 +565,7 @@ def validate_gold_cross_view_consistency(catalog):
       SELECT COUNT(*) AS nb_mtg FROM {cat}.gold.vw_gold_mount_production
     )
     SELECT
-      '1. SUM(nb_ops) wear_by_stand = COUNT(*) vw_cylinder_all' AS relation,
+      '1. SUM(nb_ops) wear_by_stand = COUNT(*) vw_gold_operations' AS relation,
       CONCAT(CAST(s.sum_ops AS STRING), ' vs ', CAST(b.total_ops AS STRING)) AS join_key,
       b.total_ops AS total_keys,
       CASE WHEN s.sum_ops = b.total_ops THEN b.total_ops ELSE s.sum_ops END AS matched,
@@ -557,7 +574,7 @@ def validate_gold_cross_view_consistency(catalog):
     FROM base_counts b, sum_stand s
     UNION ALL
     SELECT
-      '2. SUM(nb_ops) wear_by_manufacturer = COUNT(*) vw_cylinder_all',
+      '2. SUM(nb_ops) wear_by_manufacturer = COUNT(*) vw_gold_operations',
       CONCAT(CAST(m.sum_ops AS STRING), ' vs ', CAST(b.total_ops AS STRING)),
       b.total_ops,
       CASE WHEN m.sum_ops = b.total_ops THEN b.total_ops ELSE m.sum_ops END,
@@ -566,7 +583,7 @@ def validate_gold_cross_view_consistency(catalog):
     FROM base_counts b, sum_manuf m
     UNION ALL
     SELECT
-      '3. COUNT lifecycle = distinct cylindres vw_cylinder_all',
+      '3. COUNT lifecycle = distinct cylindres vw_gold_operations',
       CONCAT(CAST(lc.nb_cyl AS STRING), ' vs ', CAST(b.distinct_cylindres AS STRING)),
       b.distinct_cylindres,
       CASE WHEN lc.nb_cyl = b.distinct_cylindres THEN b.distinct_cylindres ELSE lc.nb_cyl END,
@@ -575,7 +592,7 @@ def validate_gold_cross_view_consistency(catalog):
     FROM base_counts b, count_lifecycle lc
     UNION ALL
     SELECT
-      '4. COUNT mount_production = distinct montages vw_cylinder_all',
+      '4. COUNT mount_production = distinct montages vw_gold_operations',
       CONCAT(CAST(mp.nb_mtg AS STRING), ' vs ', CAST(b.distinct_montages AS STRING)),
       b.distinct_montages,
       CASE WHEN mp.nb_mtg = b.distinct_montages THEN b.distinct_montages ELSE mp.nb_mtg END,
@@ -619,22 +636,22 @@ def validate_gold_outliers(catalog):
     ),
     check_tonnage AS (
       SELECT
-        '2. mount_production: tonnage_totale <= 10000' AS relation,
-        'tonnage_totale <= 10000t (seuil physique)' AS join_key,
+        '2. mount_production: tonnage_produit <= 10000' AS relation,
+        'tonnage_produit <= 10000t (seuil physique)' AS join_key,
         COUNT(*) AS total_keys,
-        SUM(CASE WHEN tonnage_totale IS NULL OR tonnage_totale <= 10000 THEN 1 ELSE 0 END) AS matched,
-        SUM(CASE WHEN tonnage_totale > 10000 THEN 1 ELSE 0 END) AS unmatched
+        SUM(CASE WHEN tonnage_produit IS NULL OR tonnage_produit <= 10000 THEN 1 ELSE 0 END) AS matched,
+        SUM(CASE WHEN tonnage_produit > 10000 THEN 1 ELSE 0 END) AS unmatched
       FROM {cat}.gold.vw_gold_mount_production
     ),
     check_usure_per_ton AS (
       SELECT
-        '3. cylinder_all: usure_par_tonne <= 10 mm/t' AS relation,
-        'Usure_Par_Tonne <= 10 (seuil physique)' AS join_key,
+        '3. mount_production: avg_wear_per_ton <= 10 mm/t' AS relation,
+        'avg_wear_per_ton <= 10 (seuil physique)' AS join_key,
         COUNT(*) AS total_keys,
-        SUM(CASE WHEN Usure_Par_Tonne IS NULL OR Usure_Par_Tonne <= 10 THEN 1 ELSE 0 END) AS matched,
-        SUM(CASE WHEN Usure_Par_Tonne > 10 THEN 1 ELSE 0 END) AS unmatched
-      FROM {cat}.gold.vw_cylinder_all
-      WHERE Usure_Par_Tonne IS NOT NULL
+        SUM(CASE WHEN avg_wear_per_ton IS NULL OR avg_wear_per_ton <= 10 THEN 1 ELSE 0 END) AS matched,
+        SUM(CASE WHEN avg_wear_per_ton > 10 THEN 1 ELSE 0 END) AS unmatched
+      FROM {cat}.gold.vw_gold_mount_production
+      WHERE avg_wear_per_ton IS NOT NULL
     ),
     check_diam_max AS (
       SELECT

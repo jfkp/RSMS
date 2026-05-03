@@ -178,13 +178,21 @@ def make_transform_enriched(catalog):
         )
 
         # Add computed columns
+        # Remaining_Life_Pct: cumulative rectification per cylinder (chronological)
+        # NOTE: Correct when batch contains full cylinder history (trigger availableNow
+        #       after checkpoint cleanup). For incremental, a post-MERGE recalc is needed.
+        w_cumul = Window.partitionBy("Numero_Cylindre").orderBy("Date_Debut_Operation")
+
         df_enriched = (df_enriched
             .withColumn("Wear_Per_Ton",
                 F.when(F.col("TonCoilProduced") > 0,
                        F.round(F.col("Usure_Totale") / F.col("TonCoilProduced"), 6)))
+            .withColumn("_cumul_rectification",
+                F.sum("Rectification_Totale").over(w_cumul))
             .withColumn("Remaining_Life_Pct",
                 F.when((F.col("LifeDuration").isNotNull()) & (F.col("LifeDuration") > 0),
-                       F.round((1 - F.col("Rectification_Totale") / F.col("LifeDuration")) * 100, 2)))
+                       F.round((1 - F.col("_cumul_rectification") / F.col("LifeDuration")) * 100, 2)))
+            .drop("_cumul_rectification")
             .withColumn("Diameter_Within_Stand_Tolerance",
                 F.when(
                     F.col("MinDiameterWorkingRollTop").isNotNull() & F.col("MaxDiameterWorkingRollTop").isNotNull(),
