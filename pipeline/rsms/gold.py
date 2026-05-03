@@ -1,8 +1,125 @@
-"""Gold layer: analytical views from silver tables."""
+"""Gold layer: streaming star-schema tables + analytical views from silver."""
 
 import re
+from pyspark.sql import functions as F
+from delta.tables import DeltaTable
 from rsms._spark import get_spark
 
+
+# =============================================================================
+# STREAMING GOLD — Aligned with stream_to_silver pattern
+# =============================================================================
+
+def stream_to_gold(
+    catalog,
+    source_table,
+    target_table,
+    transform_fn,
+    merge_keys,
+    checkpoint_path,
+    source_schema="silver",
+    target_schema="gold",
+    checkpoint_subdir=None,
+    trigger_mode="availableNow",
+):
+    """Incrementally streams data from source to target using foreachBatch + Delta MERGE.
+
+    Mirrors the stream_to_silver() pattern:
+    - readStream on a Delta table to detect new/changed rows
+    - Applies a user-defined transformation function
+    - MERGEs (upserts) into the target table
+    - trigger(availableNow=True) processes all pending changes then stops
+
+    Before MERGE:
+    - Rows with NULL merge keys are filtered out
+    - Deduplication on merge keys (dropDuplicates)
+
+    Args:
+        catalog:          Unity Catalog name (e.g., 'fe_med_prd')
+        source_table:     Source table name (e.g., 'silver_profiles_operations')
+        target_table:     Target table name (e.g., 'dim_date')
+        transform_fn:     Callable(DataFrame) -> DataFrame with gold transformations
+        merge_keys:       List of column names for the MERGE condition
+        checkpoint_path:  Base path for checkpoints (ADLS abfss:// URL)
+        source_schema:    Source schema (default: 'silver')
+        target_schema:    Target schema (default: 'gold')
+        checkpoint_subdir: Checkpoint subdirectory name (default: target_table)
+        trigger_mode:     'availableNow' (process then stop) or 'continuous'
+
+    Returns:
+        StreamingQuery
+    """
+    spark = get_spark()
+    full_source = f"{catalog}.{source_schema}.{source_table}"
+    full_target = f"{catalog}.{target_schema}.{target_table}"
+    cp_subdir = checkpoint_subdir or target_table
+    cp_path = f"{checkpoint_path}{target_schema}/{cp_subdir}/checkpoint"
+
+    def _process_batch(batch_df, batch_id):
+        if batch_df.isEmpty():
+            print(f"  Batch {batch_id}: vide, skip.")
+            return
+
+        # Apply user transformations
+        df_transformed = transform_fn(batch_df)
+
+        # Filter out rows where any merge key is NULL
+        for key in merge_keys:
+            df_transformed = df_transformed.filter(F.col(key).isNotNull())
+
+        # Deduplicate on merge keys
+        df_transformed = df_transformed.dropDuplicates(merge_keys)
+
+        if df_transformed.isEmpty():
+            print(f"  Batch {batch_id}: aucune ligne valide apres filtrage NULL, skip.")
+            return
+
+        # MERGE (upsert) into target
+        if spark.catalog.tableExists(full_target):
+            dt = DeltaTable.forName(spark, full_target)
+            condition = " AND ".join(
+                [f"target.`{k}` = source.`{k}`" for k in merge_keys]
+            )
+            (dt.alias("target")
+                .merge(df_transformed.alias("source"), condition)
+                .whenMatchedUpdateAll()
+                .whenNotMatchedInsertAll()
+                .execute())
+        else:
+            # First run: create the table
+            df_transformed.write.format("delta").saveAsTable(full_target)
+
+        count = spark.read.table(full_target).count()
+        print(f"  \u2713 Batch {batch_id}: merged into {full_target} ({count} total rows)")
+
+    # Build streaming query
+    stream_builder = (
+        spark.readStream
+        .table(full_source)
+        .writeStream
+        .foreachBatch(_process_batch)
+        .option("checkpointLocation", cp_path)
+        .queryName(f"stream_{target_table}")
+    )
+
+    if trigger_mode == "availableNow":
+        query = stream_builder.trigger(availableNow=True).start()
+    else:
+        query = stream_builder.trigger(processingTime="60 seconds").start()
+
+    print(f"\u2713 Stream started: {full_source} \u2192 {full_target}")
+    print(f"  Checkpoint: {cp_path}")
+
+    if trigger_mode == "availableNow":
+        query.awaitTermination()
+        print(f"\u2713 Stream completed: {full_target}")
+
+    return query
+
+
+# =============================================================================
+# GOLD VIEWS — Analytical views from silver_operations_enriched
+# =============================================================================
 
 def create_gold_cylinder_views(catalog, source_schema="silver", target_schema="gold"):
     """Creates one gold view per cylinder from silver tables.
@@ -100,19 +217,7 @@ def create_gold_cylinder_views(catalog, source_schema="silver", target_schema="g
 
 
 def create_gold_all_cylinders_view(catalog, source_schema="silver", target_schema="gold"):
-    """Creates a single gold view for all cylinders.
-
-    Joins silver operations and rectification tables into one view
-    containing all cylinders, operations, and profile measurements.
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-        source_schema: Source schema containing silver tables (default: 'silver')
-        target_schema: Target schema for the gold view (default: 'gold')
-
-    Returns:
-        Full view name created
-    """
+    """Creates a single gold view for all cylinders."""
     spark = get_spark()
     try:
         ops_table = f"{catalog}.{source_schema}.silver_profiles_operations"
@@ -171,20 +276,14 @@ def create_gold_all_cylinders_view(catalog, source_schema="silver", target_schem
 
 
 def create_vw_gold_wear_by_stand(catalog):
-    """Creates gold view: wear metrics aggregated by stand (cage).
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-    """
+    """Creates gold view: wear metrics aggregated by stand (cage)."""
     spark = get_spark()
-    cat = catalog
-    source = f"{cat}.silver.silver_operations_enriched"
-    view = f"`{cat}`.`gold`.`vw_gold_wear_by_stand`"
+    source = f"{catalog}.silver.silver_operations_enriched"
+    view = f"`{catalog}`.`gold`.`vw_gold_wear_by_stand`"
     spark.sql(f"""
     CREATE OR REPLACE VIEW {view} AS
     SELECT
-        Cage_Associee,
-        Stand_Business_Id,
+        Cage_Associee, Stand_Business_Id,
         COUNT(*) AS nb_operations,
         COUNT(DISTINCT Numero_Cylindre) AS nb_cylindres,
         ROUND(AVG(Usure_Totale), 4) AS avg_usure_totale,
@@ -193,8 +292,6 @@ def create_vw_gold_wear_by_stand(catalog):
         ROUND(AVG(Rectification_Totale), 4) AS avg_rectification_totale,
         ROUND(AVG(Rectification_Anormale), 4) AS avg_rectification_anormale,
         ROUND(AVG(Wear_Per_Ton), 8) AS avg_wear_per_ton,
-        ROUND(AVG(CAST(MinDiameterWorkingRollTop AS DOUBLE)), 3) AS tolerance_min_diameter,
-        ROUND(AVG(CAST(MaxDiameterWorkingRollTop AS DOUBLE)), 3) AS tolerance_max_diameter,
         SUM(CASE WHEN Diameter_Within_Stand_Tolerance = false THEN 1 ELSE 0 END) AS nb_hors_tolerance,
         MIN(Date_Debut_Operation) AS premiere_operation,
         MAX(Date_Fin_Operation) AS derniere_operation
@@ -202,25 +299,18 @@ def create_vw_gold_wear_by_stand(catalog):
     GROUP BY Cage_Associee, Stand_Business_Id
     ORDER BY Cage_Associee
     """)
-    print(f"\u2713 Vue cr\u00e9\u00e9e : {view}")
+    print(f"\u2713 Vue creee : {view}")
 
 
 def create_vw_gold_wear_by_manufacturer(catalog):
-    """Creates gold view: wear comparison by manufacturer.
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-    """
+    """Creates gold view: wear comparison by manufacturer."""
     spark = get_spark()
-    cat = catalog
-    source = f"{cat}.silver.silver_operations_enriched"
-    view = f"`{cat}`.`gold`.`vw_gold_wear_by_manufacturer`"
+    source = f"{catalog}.silver.silver_operations_enriched"
+    view = f"`{catalog}`.`gold`.`vw_gold_wear_by_manufacturer`"
     spark.sql(f"""
     CREATE OR REPLACE VIEW {view} AS
     SELECT
-        Fabricant,
-        Manufacturer_SAP_Code,
-        IsRollManufacturer,
+        Fabricant, Manufacturer_SAP_Code, IsRollManufacturer,
         COUNT(*) AS nb_operations,
         COUNT(DISTINCT Numero_Cylindre) AS nb_cylindres,
         ROUND(AVG(Usure_Totale), 4) AS avg_usure_totale,
@@ -236,27 +326,18 @@ def create_vw_gold_wear_by_manufacturer(catalog):
     GROUP BY Fabricant, Manufacturer_SAP_Code, IsRollManufacturer
     ORDER BY nb_operations DESC
     """)
-    print(f"\u2713 Vue cr\u00e9\u00e9e : {view}")
+    print(f"\u2713 Vue creee : {view}")
 
 
 def create_vw_gold_cylinder_lifecycle(catalog):
-    """Creates gold view: cylinder lifecycle summary.
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-    """
+    """Creates gold view: cylinder lifecycle summary."""
     spark = get_spark()
-    cat = catalog
-    source = f"{cat}.silver.silver_operations_enriched"
-    view = f"`{cat}`.`gold`.`vw_gold_cylinder_lifecycle`"
+    source = f"{catalog}.silver.silver_operations_enriched"
+    view = f"`{catalog}`.`gold`.`vw_gold_cylinder_lifecycle`"
     spark.sql(f"""
     CREATE OR REPLACE VIEW {view} AS
     SELECT
-        Numero_Cylindre,
-        Fabricant,
-        Cylinder_IsActive,
-        HasClaim,
-        LifeDuration,
+        Numero_Cylindre, Fabricant, Cylinder_IsActive, HasClaim, LifeDuration,
         COUNT(*) AS nb_operations,
         COUNT(DISTINCT Cage_Associee) AS nb_cages_utilisees,
         COUNT(DISTINCT Rectifieuse) AS nb_rectifieuses,
@@ -275,32 +356,22 @@ def create_vw_gold_cylinder_lifecycle(catalog):
     GROUP BY Numero_Cylindre, Fabricant, Cylinder_IsActive, HasClaim, LifeDuration
     ORDER BY nb_operations DESC
     """)
-    print(f"\u2713 Vue cr\u00e9\u00e9e : {view}")
+    print(f"\u2713 Vue creee : {view}")
 
 
 def create_vw_gold_mount_production(catalog):
-    """Creates gold view: production summary by mount.
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-    """
+    """Creates gold view: production summary by mount."""
     spark = get_spark()
-    cat = catalog
-    source = f"{cat}.silver.silver_operations_enriched"
-    view = f"`{cat}`.`gold`.`vw_gold_mount_production`"
+    source = f"{catalog}.silver.silver_operations_enriched"
+    view = f"`{catalog}`.`gold`.`vw_gold_mount_production`"
     spark.sql(f"""
     CREATE OR REPLACE VIEW {view} AS
     SELECT
-        Numero_Montage,
-        Cage_Associee,
-        RealStartDate AS date_debut_montage,
-        RealEndDate AS date_fin_montage,
-        TonCoilToProduce AS tonnage_prevu,
-        TonCoilProduced AS tonnage_produit,
-        PlannedCadency AS cadence_prevue,
-        RealCadency AS cadence_reelle,
-        NbFurnaces AS nb_fours,
-        IsRealized AS montage_realise,
+        Numero_Montage, Cage_Associee,
+        RealStartDate AS date_debut_montage, RealEndDate AS date_fin_montage,
+        TonCoilToProduce AS tonnage_prevu, TonCoilProduced AS tonnage_produit,
+        PlannedCadency AS cadence_prevue, RealCadency AS cadence_reelle,
+        NbFurnaces AS nb_fours, IsRealized AS montage_realise,
         COUNT(*) AS nb_operations_cylindre,
         COUNT(DISTINCT Numero_Cylindre) AS nb_cylindres_utilises,
         ROUND(AVG(Usure_Totale), 4) AS avg_usure_totale,
@@ -316,39 +387,24 @@ def create_vw_gold_mount_production(catalog):
         NbFurnaces, IsRealized
     ORDER BY Numero_Montage DESC
     """)
-    print(f"\u2713 Vue cr\u00e9\u00e9e : {view}")
+    print(f"\u2713 Vue creee : {view}")
 
 
 def create_vw_gold_tolerance_violations(catalog):
-    """Creates gold view: operations where diameter exceeds stand tolerance.
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-    """
+    """Creates gold view: operations where diameter exceeds stand tolerance."""
     spark = get_spark()
-    cat = catalog
-    source = f"{cat}.silver.silver_operations_enriched"
-    view = f"`{cat}`.`gold`.`vw_gold_tolerance_violations`"
+    source = f"{catalog}.silver.silver_operations_enriched"
+    view = f"`{catalog}`.`gold`.`vw_gold_tolerance_violations`"
     spark.sql(f"""
     CREATE OR REPLACE VIEW {view} AS
     SELECT
-        Numero_Cylindre,
-        Fabricant,
-        Cage_Associee,
-        Numero_Montage,
-        Rectifieuse,
-        Date_Debut_Operation,
-        Date_Fin_Operation,
-        Diametre_Centre_Avant_Operation,
-        Diametre_Centre_Apres_Operation,
+        Numero_Cylindre, Fabricant, Cage_Associee, Numero_Montage, Rectifieuse,
+        Date_Debut_Operation, Date_Fin_Operation,
+        Diametre_Centre_Avant_Operation, Diametre_Centre_Apres_Operation,
         ROUND(CAST(MinDiameterWorkingRollTop AS DOUBLE), 3) AS tolerance_min,
         ROUND(CAST(MaxDiameterWorkingRollTop AS DOUBLE), 3) AS tolerance_max,
-        ROUND(Diametre_Centre_Apres_Operation - CAST(MinDiameterWorkingRollTop AS DOUBLE), 3) AS ecart_vs_min,
-        ROUND(CAST(MaxDiameterWorkingRollTop AS DOUBLE) - Diametre_Centre_Apres_Operation, 3) AS ecart_vs_max,
-        Usure_Totale,
-        Usure_Anormale,
-        Rectification_Totale,
-        Rectification_Anormale,
+        Usure_Totale, Usure_Anormale,
+        Rectification_Totale, Rectification_Anormale,
         Machine_Global_Name AS rectifieuse_nom,
         RollMinDiamCapability AS capacite_min_rectifieuse,
         RollMaxDiamCapability AS capacite_max_rectifieuse
@@ -356,19 +412,14 @@ def create_vw_gold_tolerance_violations(catalog):
     WHERE Diameter_Within_Stand_Tolerance = false
     ORDER BY Date_Debut_Operation DESC
     """)
-    print(f"\u2713 Vue cr\u00e9\u00e9e : {view}")
+    print(f"\u2713 Vue creee : {view}")
 
 
 def create_vw_gold_machine_performance(catalog):
-    """Creates gold view: grinding machine performance metrics.
-
-    Args:
-        catalog: Unity Catalog name (e.g., 'fe_med_prd')
-    """
+    """Creates gold view: grinding machine performance metrics."""
     spark = get_spark()
-    cat = catalog
-    source = f"{cat}.silver.silver_operations_enriched"
-    view = f"`{cat}`.`gold`.`vw_gold_machine_performance`"
+    source = f"{catalog}.silver.silver_operations_enriched"
+    view = f"`{catalog}`.`gold`.`vw_gold_machine_performance`"
     spark.sql(f"""
     CREATE OR REPLACE VIEW {view} AS
     SELECT
@@ -384,9 +435,6 @@ def create_vw_gold_machine_performance(catalog):
         ROUND(AVG(Rectification_Normale), 4) AS avg_rectification_normale,
         ROUND(AVG(Rectification_Anormale), 4) AS avg_rectification_anormale,
         ROUND(AVG(Rectification_Anormale) / NULLIF(AVG(Rectification_Totale), 0) * 100, 2) AS pct_rectification_anormale,
-        ROUND(AVG(
-            TIMESTAMPDIFF(MINUTE, Date_Debut_Operation, Date_Fin_Operation)
-        ), 1) AS avg_duree_operation_min,
         SUM(CASE WHEN Diameter_Within_Stand_Tolerance = false THEN 1 ELSE 0 END) AS nb_hors_tolerance,
         MIN(Date_Debut_Operation) AS premiere_operation,
         MAX(Date_Fin_Operation) AS derniere_operation
@@ -396,4 +444,4 @@ def create_vw_gold_machine_performance(catalog):
         RollMinDiamCapability, RollMaxDiamCapability
     ORDER BY nb_operations DESC
     """)
-    print(f"\u2713 Vue cr\u00e9\u00e9e : {view}")
+    print(f"\u2713 Vue creee : {view}")
