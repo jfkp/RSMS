@@ -6,25 +6,28 @@
 -- ${rsms_catalog} est résolu via la configuration pipeline (databricks.yml).
 -- =============================================================================
 
--- Nettoyage du référentiel des cages : déduplication, filtrage des lignes vides,
+-- Nettoyage du référentiel des cages : déduplication par clé métier (Stand_Name),
 -- renommage des colonnes d'affichage (LocalDisplayText → Stand_Name, etc.)
 -- et remplacement des NULL textuels par 'Unknown'.
+-- QUALIFY ROW_NUMBER garde la ligne avec le plus grand Id pour chaque Stand_Name.
 CREATE OR REFRESH MATERIALIZED VIEW silver_stands(
   CONSTRAINT id_not_zero EXPECT (Id != 0)
 )
-COMMENT 'Silver — Stands reference (dedup, cleaned, renamed)'
-AS SELECT DISTINCT
+COMMENT 'Silver — Stands reference (dedup by Stand_Name, cleaned, renamed)'
+AS SELECT
   * EXCEPT (LocalDisplayText, GlobalDisplayText, BusinessId, SAPCode),
   COALESCE(LocalDisplayText, 'Unknown') AS Stand_Name,
   COALESCE(GlobalDisplayText, 'Unknown') AS Stand_Global_Name,
   COALESCE(BusinessId, 'Unknown') AS Stand_Business_Id,
   COALESCE(SAPCode, 'Unknown') AS Stand_SAP_Code
 FROM ${rsms_catalog}.bronze.raw_stands
-WHERE Id IS NOT NULL;
+WHERE Id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY COALESCE(LocalDisplayText, 'Unknown') ORDER BY Id DESC) = 1;
 
 -- Nettoyage du référentiel des montages : déduplication, filtrage Id null et non-numérique,
 -- et cast des colonnes de tonnage (DECIMAL → DOUBLE) pour les calculs d'usure.
 -- try_cast filtre les lignes corrompues (ex: Id = "F5 > 695 ,F6<745").
+-- Note : Id est la clé naturelle de mounts, SELECT DISTINCT suffit.
 CREATE OR REFRESH MATERIALIZED VIEW silver_mounts(
   CONSTRAINT id_not_zero EXPECT (Id != 0)
 )
@@ -36,52 +39,58 @@ AS SELECT DISTINCT
 FROM ${rsms_catalog}.bronze.raw_mounts
 WHERE try_cast(Id AS INT) IS NOT NULL;
 
--- Nettoyage du référentiel des fabricants : déduplication,
+-- Nettoyage du référentiel des fabricants : déduplication par clé métier (Manufacturer_Global_Name),
 -- renommage des colonnes d'affichage (LocalDisplayText → Manufacturer_Name, etc.)
 -- et remplacement des NULL textuels par 'Unknown'.
+-- QUALIFY ROW_NUMBER garde la ligne avec le plus grand Id pour chaque Manufacturer_Global_Name.
 CREATE OR REFRESH MATERIALIZED VIEW silver_manufacturers(
   CONSTRAINT id_not_zero EXPECT (Id != 0)
 )
-COMMENT 'Silver — Manufacturers reference (dedup, cleaned, renamed)'
-AS SELECT DISTINCT
+COMMENT 'Silver — Manufacturers reference (dedup by Manufacturer_Global_Name, cleaned, renamed)'
+AS SELECT
   * EXCEPT (LocalDisplayText, GlobalDisplayText, SAPCode),
   COALESCE(LocalDisplayText, 'Unknown') AS Manufacturer_Name,
   COALESCE(GlobalDisplayText, 'Unknown') AS Manufacturer_Global_Name,
   COALESCE(SAPCode, 'Unknown') AS Manufacturer_SAP_Code
 FROM ${rsms_catalog}.bronze.raw_manufacters
-WHERE Id IS NOT NULL;
+WHERE Id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY COALESCE(GlobalDisplayText, 'Unknown') ORDER BY Id DESC) = 1;
 
--- Nettoyage du référentiel des rectifieuses : déduplication,
+-- Nettoyage du référentiel des rectifieuses : déduplication par clé métier (Machine_Name),
 -- renommage des colonnes d'affichage (LocalDisplayText → Machine_Name, etc.)
 -- et remplacement des NULL textuels par 'Unknown'.
+-- QUALIFY ROW_NUMBER garde la ligne avec le plus grand Id pour chaque Machine_Name.
 CREATE OR REFRESH MATERIALIZED VIEW silver_machines(
   CONSTRAINT id_not_zero EXPECT (Id != 0)
 )
-COMMENT 'Silver — Machines reference (dedup, cleaned, renamed)'
-AS SELECT DISTINCT
+COMMENT 'Silver — Machines reference (dedup by Machine_Name, cleaned, renamed)'
+AS SELECT
   * EXCEPT (LocalDisplayText, GlobalDisplayText, SAPCode),
   COALESCE(LocalDisplayText, 'Unknown') AS Machine_Name,
   COALESCE(GlobalDisplayText, 'Unknown') AS Machine_Global_Name,
   COALESCE(SAPCode, 'Unknown') AS Machine_SAP_Code
 FROM ${rsms_catalog}.bronze.raw_machines
-WHERE Id IS NOT NULL;
+WHERE Id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY COALESCE(LocalDisplayText, 'Unknown') ORDER BY Id DESC) = 1;
 
--- Nettoyage des données maîtres SAP cylindres : déduplication,
+-- Nettoyage des données maîtres SAP cylindres : déduplication par clé métier (Numero_Cylindre),
 -- renommage BusinessItemIdentifier → Numero_Cylindre (clé de jointure principale),
 -- et cast de LifeDuration, InitialPrice, SAPMinimeterValue en DOUBLE.
 -- Note : InitalPrice corrigé en InitialPrice (typo source).
+-- QUALIFY ROW_NUMBER garde la ligne avec le plus grand Id pour chaque Numero_Cylindre.
 CREATE OR REFRESH MATERIALIZED VIEW silver_cylinders(
   CONSTRAINT id_not_zero EXPECT (Id != 0)
 )
-COMMENT 'Silver — Cylinders from SAP items (dedup, cleaned, renamed)'
-AS SELECT DISTINCT
+COMMENT 'Silver — Cylinders from SAP items (dedup by Numero_Cylindre, cleaned, renamed)'
+AS SELECT
   * EXCEPT (BusinessItemIdentifier, LifeDuration, InitalPrice, SAPMinimeterValue),
   BusinessItemIdentifier AS Numero_Cylindre,
   CAST(LifeDuration AS DOUBLE) AS LifeDuration,
   CAST(InitalPrice AS DOUBLE) AS InitialPrice,
   CAST(SAPMinimeterValue AS DOUBLE) AS SAPMinimeterValue
 FROM ${rsms_catalog}.bronze.raw_SAPitems
-WHERE Id IS NOT NULL;
+WHERE Id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY BusinessItemIdentifier ORDER BY Id DESC) = 1;
 
 -- Extraction des métadonnées d'opérations depuis les profils bruts (streaming).
 -- Sélectionne les 18 colonnes de métadonnées (cylindre, fabricant, dates, usure, rectification...)
@@ -142,13 +151,13 @@ WHERE m.Numero_Cylindre IS NOT NULL
 --              machines (capacités), cylinders (durée de vie SAP).
 -- Colonnes calculées :
 --   - Wear_Per_Ton : taux d'usure normalisé par tonne produite
---   - Remaining_Life_Pct : durée de vie restante estimée (%)
+--   - Remaining_Life_Pct : durée de vie restante estimée (%) — CUMULATIF par cylindre
 --   - Diameter_Within_Stand_Tolerance : true si diamètre après opération dans les tolérances de la cage
 CREATE OR REFRESH MATERIALIZED VIEW silver_operations_enriched(
   CONSTRAINT wear_per_ton_positive EXPECT (Wear_Per_Ton IS NULL OR Wear_Per_Ton >= 0),
   CONSTRAINT remaining_life_valid EXPECT (
     Remaining_Life_Pct IS NULL
-    OR (Remaining_Life_Pct >= 0 AND Remaining_Life_Pct <= 100)
+    OR Remaining_Life_Pct <= 100
   )
 )
 COMMENT 'Silver — Operations enriched with stands, mounts, manufacturers, machines, cylinders'
@@ -180,7 +189,10 @@ SELECT
     THEN ROUND(o.Usure_Totale / m.TonCoilProduced, 6)
   END AS Wear_Per_Ton,
   CASE WHEN cy.LifeDuration IS NOT NULL AND cy.LifeDuration > 0
-    THEN ROUND((1 - o.Rectification_Totale / cy.LifeDuration) * 100, 2)
+    THEN ROUND((1 - SUM(o.Rectification_Totale) OVER (
+      PARTITION BY o.Numero_Cylindre
+      ORDER BY o.Date_Debut_Operation
+    ) / cy.LifeDuration) * 100, 2)
   END AS Remaining_Life_Pct,
   CASE WHEN s.MinDiameterWorkingRollTop IS NOT NULL AND s.MaxDiameterWorkingRollTop IS NOT NULL
     THEN o.Diametre_Centre_Apres_Operation >= CAST(s.MinDiameterWorkingRollTop AS DOUBLE)

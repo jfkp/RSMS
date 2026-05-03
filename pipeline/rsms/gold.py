@@ -118,7 +118,7 @@ def stream_to_gold(
 
 
 # =============================================================================
-# GOLD VIEWS — Analytical views from silver_operations_enriched
+# GOLD TABLES — Pre-computed Delta tables from silver_operations_enriched
 # =============================================================================
 
 
@@ -142,7 +142,7 @@ def create_vw_gold_operations(catalog, source_schema="silver", target_schema="go
 
     print(f"Creating {full_view}...")
     spark.sql(f"""
-        CREATE OR REPLACE VIEW {full_view} AS
+        CREATE OR REPLACE TABLE {full_view} USING DELTA AS
         SELECT
             Numero_Cylindre,
             Numero_Montage,
@@ -165,7 +165,7 @@ def create_vw_gold_operations(catalog, source_schema="silver", target_schema="go
         FROM {ops_table}
         ORDER BY Numero_Cylindre, Date_Debut_Operation
     """)
-    print(f"  \u2713 {full_view} created (1 row per operation)")
+    print(f"  \u2713 {full_view} created as Delta (1 row per operation)")
     return full_view
 
 
@@ -189,7 +189,7 @@ def create_vw_gold_profiles(catalog, source_schema="silver", target_schema="gold
 
     print(f"Creating {full_view}...")
     spark.sql(f"""
-        CREATE OR REPLACE VIEW {full_view} AS
+        CREATE OR REPLACE TABLE {full_view} USING DELTA AS
         SELECT
             Numero_Cylindre,
             Numero_Montage,
@@ -204,18 +204,18 @@ def create_vw_gold_profiles(catalog, source_schema="silver", target_schema="gold
         FROM {rect_table}
         ORDER BY Numero_Cylindre, Numero_Montage, Profil_Apres_Rectification__Index
     """)
-    print(f"  \u2713 {full_view} created (1 row per profile measurement point)")
+    print(f"  \u2713 {full_view} created as Delta (1 row per profile measurement point)")
     return full_view
 
 
 
 def create_vw_gold_wear_by_stand(catalog):
-    """Creates gold view: wear metrics aggregated by stand (cage)."""
+    """Creates gold Delta table: wear metrics aggregated by stand (cage)."""
     spark = get_spark()
     source = f"{catalog}.silver.silver_operations_enriched"
     view = f"`{catalog}`.`gold`.`vw_gold_wear_by_stand`"
     spark.sql(f"""
-    CREATE OR REPLACE VIEW {view} AS
+    CREATE OR REPLACE TABLE {view} USING DELTA AS
     SELECT
         Cage_Associee, Stand_Business_Id,
         COUNT(*) AS nb_operations,
@@ -233,16 +233,16 @@ def create_vw_gold_wear_by_stand(catalog):
     GROUP BY Cage_Associee, Stand_Business_Id
     ORDER BY Cage_Associee
     """)
-    print(f"\u2713 Vue creee : {view}")
+    print(f"\u2713 Table creee : {view}")
 
 
 def create_vw_gold_wear_by_manufacturer(catalog):
-    """Creates gold view: wear comparison by manufacturer."""
+    """Creates gold Delta table: wear comparison by manufacturer."""
     spark = get_spark()
     source = f"{catalog}.silver.silver_operations_enriched"
     view = f"`{catalog}`.`gold`.`vw_gold_wear_by_manufacturer`"
     spark.sql(f"""
-    CREATE OR REPLACE VIEW {view} AS
+    CREATE OR REPLACE TABLE {view} USING DELTA AS
     SELECT
         Fabricant, Manufacturer_SAP_Code, IsRollManufacturer,
         COUNT(*) AS nb_operations,
@@ -260,16 +260,16 @@ def create_vw_gold_wear_by_manufacturer(catalog):
     GROUP BY Fabricant, Manufacturer_SAP_Code, IsRollManufacturer
     ORDER BY nb_operations DESC
     """)
-    print(f"\u2713 Vue creee : {view}")
+    print(f"\u2713 Table creee : {view}")
 
 
 def create_vw_gold_cylinder_lifecycle(catalog):
-    """Creates gold view: cylinder lifecycle summary."""
+    """Creates gold Delta table: cylinder lifecycle summary."""
     spark = get_spark()
     source = f"{catalog}.silver.silver_operations_enriched"
     view = f"`{catalog}`.`gold`.`vw_gold_cylinder_lifecycle`"
     spark.sql(f"""
-    CREATE OR REPLACE VIEW {view} AS
+    CREATE OR REPLACE TABLE {view} USING DELTA AS
     SELECT
         Numero_Cylindre, Fabricant, Cylinder_IsActive, HasClaim, LifeDuration,
         COUNT(*) AS nb_operations,
@@ -290,16 +290,16 @@ def create_vw_gold_cylinder_lifecycle(catalog):
     GROUP BY Numero_Cylindre, Fabricant, Cylinder_IsActive, HasClaim, LifeDuration
     ORDER BY nb_operations DESC
     """)
-    print(f"\u2713 Vue creee : {view}")
+    print(f"\u2713 Table creee : {view}")
 
 
 def create_vw_gold_mount_production(catalog):
-    """Creates gold view: production summary by mount."""
+    """Creates gold Delta table: production summary by mount."""
     spark = get_spark()
     source = f"{catalog}.silver.silver_operations_enriched"
     view = f"`{catalog}`.`gold`.`vw_gold_mount_production`"
     spark.sql(f"""
-    CREATE OR REPLACE VIEW {view} AS
+    CREATE OR REPLACE TABLE {view} USING DELTA AS
     SELECT
         Numero_Montage, Cage_Associee,
         RealStartDate AS date_debut_montage, RealEndDate AS date_fin_montage,
@@ -321,16 +321,16 @@ def create_vw_gold_mount_production(catalog):
         NbFurnaces, IsRealized
     ORDER BY Numero_Montage DESC
     """)
-    print(f"\u2713 Vue creee : {view}")
+    print(f"\u2713 Table creee : {view}")
 
 
 def create_vw_gold_tolerance_violations(catalog):
-    """Creates gold view: operations where diameter exceeds stand tolerance."""
+    """Creates gold Delta table: operations where diameter exceeds stand tolerance."""
     spark = get_spark()
     source = f"{catalog}.silver.silver_operations_enriched"
     view = f"`{catalog}`.`gold`.`vw_gold_tolerance_violations`"
     spark.sql(f"""
-    CREATE OR REPLACE VIEW {view} AS
+    CREATE OR REPLACE TABLE {view} USING DELTA AS
     SELECT
         Numero_Cylindre, Fabricant, Cage_Associee, Numero_Montage, Rectifieuse,
         Date_Debut_Operation, Date_Fin_Operation,
@@ -341,21 +341,23 @@ def create_vw_gold_tolerance_violations(catalog):
         Rectification_Totale, Rectification_Anormale,
         Machine_Global_Name AS rectifieuse_nom,
         RollMinDiamCapability AS capacite_min_rectifieuse,
-        RollMaxDiamCapability AS capacite_max_rectifieuse
+        RollMaxDiamCapability AS capacite_max_rectifieuse,
+        ROUND(Diametre_Centre_Apres_Operation - CAST(MinDiameterWorkingRollTop AS DOUBLE), 3) AS ecart_vs_min,
+        ROUND(Diametre_Centre_Apres_Operation - CAST(MaxDiameterWorkingRollTop AS DOUBLE), 3) AS ecart_vs_max
     FROM {source}
     WHERE Diameter_Within_Stand_Tolerance = false
     ORDER BY Date_Debut_Operation DESC
     """)
-    print(f"\u2713 Vue creee : {view}")
+    print(f"\u2713 Table creee : {view}")
 
 
 def create_vw_gold_machine_performance(catalog):
-    """Creates gold view: grinding machine performance metrics."""
+    """Creates gold Delta table: grinding machine performance metrics."""
     spark = get_spark()
     source = f"{catalog}.silver.silver_operations_enriched"
     view = f"`{catalog}`.`gold`.`vw_gold_machine_performance`"
     spark.sql(f"""
-    CREATE OR REPLACE VIEW {view} AS
+    CREATE OR REPLACE TABLE {view} USING DELTA AS
     SELECT
         Rectifieuse,
         Machine_Global_Name AS rectifieuse_nom,
@@ -378,4 +380,4 @@ def create_vw_gold_machine_performance(catalog):
         RollMinDiamCapability, RollMaxDiamCapability
     ORDER BY nb_operations DESC
     """)
-    print(f"\u2713 Vue creee : {view}")
+    print(f"\u2713 Table creee : {view}")
