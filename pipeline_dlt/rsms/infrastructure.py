@@ -58,7 +58,7 @@ def create_storage_credential_if_not_exists(
         return True
     except Exception as e:
         if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
-            print(f"  \u26a0\ufe0f Storage Credential '{credential_name}' — permission insuffisante.")
+            print(f"  \u26a0\ufe0f Storage Credential '{credential_name}' \u2014 permission insuffisante.")
             print(f"     Demander a un admin: GRANT CREATE STORAGE CREDENTIAL ON METASTORE TO `<user>`")
             return False
         elif "already exists" in str(e).lower():
@@ -70,6 +70,9 @@ def create_storage_credential_if_not_exists(
 def create_catalog_if_not_exists(catalog):
     """Creates the Unity Catalog if it doesn't exist.
 
+    Checks existence via SHOW CATALOGS first to avoid requiring
+    CREATE CATALOG privilege when the catalog already exists.
+
     Args:
         catalog: Name of the catalog to create (e.g., 'fe_med_prd')
 
@@ -78,14 +81,24 @@ def create_catalog_if_not_exists(catalog):
     """
     spark = get_spark()
     try:
+        # Verifier existence sans necessiter CREATE CATALOG
+        existing = [row.catalog for row in spark.sql("SHOW CATALOGS").collect()]
+        if catalog in existing:
+            print(f"  \u2713 Catalog '{catalog}' existe deja")
+            return True
+
+        # N'existe pas -> tenter la creation
         spark.sql(f"CREATE CATALOG IF NOT EXISTS `{catalog}`")
-        print(f"  \u2713 Catalog '{catalog}' OK")
+        print(f"  \u2713 Catalog '{catalog}' cree")
         return True
     except Exception as e:
         if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
-            print(f"  \u26a0\ufe0f Catalog '{catalog}' — permission insuffisante.")
+            print(f"  \u26a0\ufe0f Catalog '{catalog}' \u2014 permission insuffisante pour creer.")
             print(f"     Demander a un admin: GRANT CREATE CATALOG ON METASTORE TO `<user>`")
             return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Catalog '{catalog}' existe deja")
+            return True
         raise
 
 
@@ -121,7 +134,7 @@ def create_external_location_if_not_exists(
         return True
     except Exception as e:
         if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
-            print(f"  \u26a0\ufe0f External Location '{location_name}' — permission insuffisante.")
+            print(f"  \u26a0\ufe0f External Location '{location_name}' \u2014 permission insuffisante.")
             print(f"     Demander a un admin: GRANT CREATE EXTERNAL LOCATION ON METASTORE TO `<user>`")
             return False
         elif "already exists" in str(e).lower():
@@ -160,7 +173,7 @@ def create_external_volume_if_not_exists(catalog, schema, volume_name, location_
         return True
     except Exception as e:
         if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
-            print(f"  \u26a0\ufe0f Volume {full_name} — permission insuffisante.")
+            print(f"  \u26a0\ufe0f Volume {full_name} \u2014 permission insuffisante.")
             print(f"     Demander a un admin: GRANT CREATE EXTERNAL VOLUME ON SCHEMA `{catalog}`.`{schema}` TO `<user>`")
             return False
         elif "already exists" in str(e).lower():
@@ -169,23 +182,43 @@ def create_external_volume_if_not_exists(catalog, schema, volume_name, location_
         raise
 
 
-def create_schema_if_not_exists(catalog, schema):
-    """Creates a schema without MANAGED LOCATION.
+def create_schema_if_not_exists(catalog, schema, comment=None):
+    """Creates a schema if it doesn't exist.
+
+    Checks existence via SHOW SCHEMAS first to avoid requiring
+    CREATE SCHEMA privilege when the schema already exists.
 
     Args:
         catalog: Unity Catalog name
         schema: Schema name to create
+        comment: Optional description for the schema
 
     Returns:
         True if created or already exists, False on error
     """
     spark = get_spark()
     try:
-        spark.sql(f"CREATE SCHEMA IF NOT EXISTS `{catalog}`.`{schema}`")
-        print(f"  \u2713 Schema '{catalog}.{schema}' OK")
+        # Verifier existence sans necessiter CREATE SCHEMA
+        existing = [row.databaseName for row in
+                    spark.sql(f"SHOW SCHEMAS IN `{catalog}`").collect()]
+        if schema in existing:
+            print(f"  \u2713 Schema '{catalog}.{schema}' existe deja")
+            return True
+
+        # N'existe pas -> tenter la creation
+        comment_clause = f"COMMENT '{comment}'" if comment else ""
+        spark.sql(f"CREATE SCHEMA IF NOT EXISTS `{catalog}`.`{schema}` {comment_clause}")
+        print(f"  \u2713 Schema '{catalog}.{schema}' cree")
         return True
     except Exception as e:
-        print(f"  \u274c Schema '{catalog}.{schema}' — erreur: {e}")
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Schema '{catalog}.{schema}' \u2014 permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `<user>`")
+            return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Schema '{catalog}.{schema}' existe deja")
+            return True
+        print(f"  \u2717 Schema '{catalog}.{schema}' \u2014 erreur: {e}")
         return False
 
 
@@ -206,7 +239,7 @@ def ensure_infrastructure(
 ):
     """Orchestre la creation de toute l'infrastructure si elle n'existe pas.
 
-    Ordre: catalog -> external locations -> volume schema -> volumes.
+    Ordre: catalog -> external locations -> schemas -> volumes.
     Chaque etape est idempotente et gere les erreurs de permission gracieusement.
 
     NOTE: Ne cree PAS le storage credential (prerequis admin).
@@ -259,9 +292,15 @@ def ensure_infrastructure(
             loc_name, url, storage_credential, comment
         )
 
-    # 3. Volume schema
-    print("\n--- 3. Volume Schema ---")
+    # 3. Schemas (volume + bronze + silver + gold)
+    print("\n--- 3. Schemas ---")
     results["volume_schema"] = create_schema_if_not_exists(volume_catalog, volume_schema)
+    results["schema_bronze"] = create_schema_if_not_exists(
+        catalog, "bronze", comment="Bronze layer — raw ingested data")
+    results["schema_silver"] = create_schema_if_not_exists(
+        catalog, "silver", comment="Silver layer — cleaned and enriched data")
+    results["schema_gold"] = create_schema_if_not_exists(
+        catalog, "gold", comment="Gold layer — analytical views and aggregations")
 
     # 4. External Volumes
     print("\n--- 4. External Volumes ---")
