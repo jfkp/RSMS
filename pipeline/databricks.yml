@@ -125,8 +125,8 @@ targets:
       checkpoint_storage_account: dlsmedclumeditdlfeprd001
       checkpoint_container: checkpoints
       root_prefix: /Workspace/Shared/.bundle
-    run_as:
-      service_principal_name: "OAUTH – AM MED - Azure_Devops_Service_Connection_PRD"
+    #run_as:
+      #service_principal_name: "OAUTH – AM MED - Azure_Devops_Service_Connection_PRD"
       #service_principal_id: 6fd60471-1e3b-4963-b180-bfc8d19ad03d
 resources:
   jobs:
