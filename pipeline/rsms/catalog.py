@@ -99,7 +99,8 @@ def create_storage_credential_if_not_exists(
 def create_catalog_if_not_exists(catalog):
     """Creates the Unity Catalog if it doesn't exist.
 
-    Requires CREATE CATALOG privilege on the metastore.
+    First checks existence via SHOW CATALOGS to avoid requiring
+    CREATE CATALOG privilege when the catalog already exists.
 
     Args:
         catalog: Name of the catalog to create (e.g., 'fe_med_prd')
@@ -109,14 +110,24 @@ def create_catalog_if_not_exists(catalog):
     """
     spark = get_spark()
     try:
+        # Check if it already exists (ne requiert pas CREATE CATALOG)
+        existing = [row.catalog for row in spark.sql("SHOW CATALOGS").collect()]
+        if catalog in existing:
+            print(f"  \u2713 Catalog '{catalog}' existe deja")
+            return True
+
+        # N'existe pas -> tenter la creation
         spark.sql(f"CREATE CATALOG IF NOT EXISTS `{catalog}`")
-        print(f"  \u2713 Catalog '{catalog}' OK")
+        print(f"  \u2713 Catalog '{catalog}' cree")
         return True
     except Exception as e:
         if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
             print(f"  \u26a0\ufe0f Catalog '{catalog}' — permission insuffisante pour creer.")
             print(f"     Demander a un admin: GRANT CREATE CATALOG ON METASTORE TO `<user>`")
             return False
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Catalog '{catalog}' existe deja")
+            return True
         raise
 
 
@@ -212,6 +223,9 @@ def create_external_volume_if_not_exists(catalog, schema, volume_name, location_
 def create_schema_if_not_exists(catalog, schema):
     """Creates a schema without MANAGED LOCATION (for non-medallion schemas like volume_schema).
 
+    Checks existence via SHOW SCHEMAS first to avoid requiring
+    CREATE SCHEMA privilege when the schema already exists.
+
     Args:
         catalog: Unity Catalog name
         schema: Schema name to create
@@ -221,12 +235,28 @@ def create_schema_if_not_exists(catalog, schema):
     """
     spark = get_spark()
     try:
+        # Verifier existence sans necessiter CREATE SCHEMA
+        existing = [row.databaseName for row in
+                    spark.sql(f"SHOW SCHEMAS IN `{catalog}`").collect()]
+        if schema in existing:
+            print(f"  ✓ Schema '{catalog}.{schema}' existe deja")
+            return True
+
+        # N'existe pas -> tenter la creation
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS `{catalog}`.`{schema}`")
-        print(f"  \u2713 Schema '{catalog}.{schema}' OK")
+        print(f"  ✓ Schema '{catalog}.{schema}' cree")
         return True
     except Exception as e:
-        print(f"  \u274c Schema '{catalog}.{schema}' — erreur: {e}")
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  ⚠️ Schema '{catalog}.{schema}' — permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `<user>`")
+            return False
+        elif "already exists" in str(e).lower():
+            print(f"  ✓ Schema '{catalog}.{schema}' existe deja")
+            return True
+        print(f"  ✗ Schema '{catalog}.{schema}' — erreur: {e}")
         return False
+
 
 
 def ensure_infrastructure(
@@ -440,6 +470,9 @@ def get_catalog(catalog):
 def create_Bronze_Schema(catalog, ext_loc_name="bronze"):
     """Creates the bronze schema with MANAGED LOCATION from the external location.
 
+    Checks existence via SHOW SCHEMAS first to avoid requiring
+    CREATE SCHEMA privilege when the schema already exists.
+
     Args:
         catalog: Unity Catalog name (e.g., 'fe_med_prd')
         ext_loc_name: Name of the external location (default: 'bronze').
@@ -447,18 +480,32 @@ def create_Bronze_Schema(catalog, ext_loc_name="bronze"):
     """
     spark = get_spark()
     try:
+        # Verifier existence sans necessiter CREATE SCHEMA
+        existing = [row.databaseName for row in
+                    spark.sql(f"SHOW SCHEMAS IN `{catalog}`").collect()]
+        if "bronze" in existing:
+            print(f"  \u2713 Schema '{catalog}.bronze' existe deja")
+            return
+
         path = get_external_location_url(ext_loc_name)
-        print(f'Using {catalog}')
-        spark.sql(f""" USE CATALOG '{catalog}'""")
         print(f'Creating Bronze Schema in {catalog}')
-        spark.sql(f"""CREATE SCHEMA IF NOT EXISTS `bronze` MANAGED LOCATION '{path}/bronze'""")
-        print("************************************")
+        spark.sql(f"""CREATE SCHEMA IF NOT EXISTS `{catalog}`.`bronze` MANAGED LOCATION '{path}/bronze'""")
+        print(f"  \u2713 Schema '{catalog}.bronze' cree")
     except Exception as e:
-        print(f"An error occurred while creating Bronze Schema: {e}")
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Schema '{catalog}.bronze' \u2014 permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `<user>`")
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Schema '{catalog}.bronze' existe deja")
+        else:
+            print(f"An error occurred while creating Bronze Schema: {e}")
 
 
 def create_Silver_Schema(catalog, ext_loc_name="silver"):
     """Creates the silver schema with MANAGED LOCATION from the external location.
+
+    Checks existence via SHOW SCHEMAS first to avoid requiring
+    CREATE SCHEMA privilege when the schema already exists.
 
     Args:
         catalog: Unity Catalog name (e.g., 'fe_med_prd')
@@ -467,18 +514,32 @@ def create_Silver_Schema(catalog, ext_loc_name="silver"):
     """
     spark = get_spark()
     try:
+        # Verifier existence sans necessiter CREATE SCHEMA
+        existing = [row.databaseName for row in
+                    spark.sql(f"SHOW SCHEMAS IN `{catalog}`").collect()]
+        if "silver" in existing:
+            print(f"  \u2713 Schema '{catalog}.silver' existe deja")
+            return
+
         path = get_external_location_url(ext_loc_name)
-        print(f'Using {catalog}')
-        spark.sql(f""" USE CATALOG '{catalog}'""")
         print(f'Creating Silver Schema in {catalog}')
-        spark.sql(f"""CREATE SCHEMA IF NOT EXISTS `silver` MANAGED LOCATION '{path}/silver'""")
-        print("************************************")
+        spark.sql(f"""CREATE SCHEMA IF NOT EXISTS `{catalog}`.`silver` MANAGED LOCATION '{path}/silver'""")
+        print(f"  \u2713 Schema '{catalog}.silver' cree")
     except Exception as e:
-        print(f"An error occurred while creating Silver Schema: {e}")
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Schema '{catalog}.silver' \u2014 permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `<user>`")
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Schema '{catalog}.silver' existe deja")
+        else:
+            print(f"An error occurred while creating Silver Schema: {e}")
 
 
 def create_Gold_Schema(catalog, ext_loc_name="gold"):
     """Creates the gold schema with MANAGED LOCATION from the external location.
+
+    Checks existence via SHOW SCHEMAS first to avoid requiring
+    CREATE SCHEMA privilege when the schema already exists.
 
     Args:
         catalog: Unity Catalog name (e.g., 'fe_med_prd')
@@ -487,14 +548,25 @@ def create_Gold_Schema(catalog, ext_loc_name="gold"):
     """
     spark = get_spark()
     try:
+        # Verifier existence sans necessiter CREATE SCHEMA
+        existing = [row.databaseName for row in
+                    spark.sql(f"SHOW SCHEMAS IN `{catalog}`").collect()]
+        if "gold" in existing:
+            print(f"  \u2713 Schema '{catalog}.gold' existe deja")
+            return
+
         path = get_external_location_url(ext_loc_name)
-        print(f'Using {catalog}')
-        spark.sql(f""" USE CATALOG '{catalog}'""")
         print(f'Creating Gold Schema in {catalog}')
-        spark.sql(f"""CREATE SCHEMA IF NOT EXISTS `gold` MANAGED LOCATION '{path}/gold'""")
-        print("************************************")
+        spark.sql(f"""CREATE SCHEMA IF NOT EXISTS `{catalog}`.`gold` MANAGED LOCATION '{path}/gold'""")
+        print(f"  \u2713 Schema '{catalog}.gold' cree")
     except Exception as e:
-        print(f"An error occurred while creating Gold Schema: {e}")
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Schema '{catalog}.gold' \u2014 permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `<user>`")
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Schema '{catalog}.gold' existe deja")
+        else:
+            print(f"An error occurred while creating Gold Schema: {e}")
 
 
 # =============================================================================
@@ -504,6 +576,9 @@ def create_Gold_Schema(catalog, ext_loc_name="gold"):
 def create_Table(table_name, catalog, db_schema, table_python_schema):
     """Generic function to create an empty bronze Delta table.
 
+    Checks schema existence and table existence before attempting creation
+    to avoid requiring CREATE TABLE privilege when resources already exist.
+
     Args:
         table_name: Name of the target table (e.g., 'raw_stands')
         catalog: Unity Catalog name (e.g., 'fe_med_prd')
@@ -511,9 +586,8 @@ def create_Table(table_name, catalog, db_schema, table_python_schema):
         table_python_schema: PySpark StructType defining the target table columns and types
     """
     spark = get_spark()
+    full_table_name = f"`{catalog}`.`{db_schema}`.`{table_name}`"
     try:
-        full_table_name = f"`{catalog}`.`{db_schema}`.`{table_name}`"
-
         # Check if the schema exists in the catalog
         schemas = [row.databaseName for row in spark.sql(f"SHOW SCHEMAS IN `{catalog}`").collect()]
         if db_schema not in schemas:
@@ -521,7 +595,15 @@ def create_Table(table_name, catalog, db_schema, table_python_schema):
                              f"Available schemas: {schemas}. "
                              f"Please create the schema first before creating tables.")
 
-        print(f'Creating {table_name} table in {catalog}.{db_schema}')
+        # Check if the table already exists
+        existing_tables = [row.tableName for row in
+                           spark.sql(f"SHOW TABLES IN `{catalog}`.`{db_schema}`").collect()]
+        if table_name in existing_tables:
+            print(f"  \u2713 Table {full_table_name} existe deja")
+            return
+
+        # N'existe pas -> tenter la creation
+        print(f'  Creating {table_name} table in {catalog}.{db_schema}')
         schema_ddl = ",\n            ".join([f"`{f.name}` {f.dataType.simpleString()}" for f in table_python_schema.fields])
         spark.sql(f"""
             CREATE TABLE IF NOT EXISTS {full_table_name}
@@ -529,11 +611,17 @@ def create_Table(table_name, catalog, db_schema, table_python_schema):
             {schema_ddl}
             );
         """)
-        print("************************************")
+        print(f"  \u2713 Table {full_table_name} cree")
     except ValueError as e:
-        print(f"Validation error: {e}")
+        print(f"  \u2717 Validation error: {e}")
     except Exception as e:
-        print(f"An error occurred while creating {table_name} table: {e}")
+        if "PERMISSION_DENIED" in str(e) or "does not have" in str(e):
+            print(f"  \u26a0\ufe0f Table {full_table_name} \u2014 permission insuffisante.")
+            print(f"     Demander a un admin: GRANT CREATE TABLE ON SCHEMA `{catalog}`.`{db_schema}` TO `<user>`")
+        elif "already exists" in str(e).lower():
+            print(f"  \u2713 Table {full_table_name} existe deja")
+        else:
+            print(f"  \u2717 An error occurred while creating {table_name} table: {e}")
 
 
 def create_all_tables(catalog, db_schema, prefix):
@@ -556,6 +644,5 @@ def create_all_tables(catalog, db_schema, prefix):
         for base_name, table_python_schema in tables:
             table_name = f"{prefix}_{base_name}"
             create_Table(table_name, catalog, db_schema, table_python_schema)
-        print(f"All {prefix} tables created successfully.")
     except Exception as e:
-        print(f"An error occurred while creating {prefix} tables: {e}")
+        print(f"An error occurred while creating tables: {e}")

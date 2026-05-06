@@ -1,398 +1,180 @@
-# RSMS — Documentation Projet
+# RSMS Pipeline — Comparaison Fonctionnelle des 3 Implémentations
 
-## Vue d'ensemble
+> Dernière mise à jour : 2025-05-03
 
-Ce repository contient les **3 bundles Databricks** du projet RSMS, les pipelines **Azure DevOps** pour le CI/CD, et les **tests pytest**.
+## Architecture Globale
 
-```
-deployment/
-├── azure-pipelines.yml              ← index / documentation
-├── azure-pipelines-sdp.yml          ← pipeline Lakeflow SDP (SQL)
-├── azure-pipelines-dlt.yml          ← pipeline Lakeflow DLT (Python)
-├── azure-pipelines-classic.yml      ← pipeline Classic PySpark (Job)
-└── azure-pipelines-tests.yml        ← pipeline Tests pytest
-```
+| Critère | pipeline_sdp (SQL) | pipeline_dlt (Python @dlt) | pipeline (Classic PySpark) |
+|---|---|---|---|
+| Langage principal | SQL | Python + @dlt | PySpark |
+| Runtime | SDP (déclaratif) | SDP (déclaratif) | Lakeflow Job |
+| Fichiers source | 3 .sql files | 3 notebooks | 3 notebooks + rsms/ (15 .py) |
+| Config multi-env | databricks.yml / `${rsms_catalog}` | databricks.yml / `spark.conf.get()` | databricks.yml / widgets |
+| Orchestration | SDP pipeline | SDP pipeline | Lakeflow Job |
+| Parallélisme | Automatique SDP | Automatique SDP | ThreadPoolExecutor |
+| Checkpoints | Gérés par SDP | Gérés par SDP | ADLS manuels |
 
-## Les 3 bundles
+## Bronze Layer (6 tables)
 
-| Bundle | Dossier | Type | Source | Orchestration |
-| --- | --- | --- | --- | --- |
-| **SDP** | `pipeline_sdp/` | Lakeflow Spark Declarative Pipelines | 3 fichiers `.sql` + module `rsms/` (3 fichiers) | Job 6 tasks (infra_setup -> audit -> pipelines -> validation) |
-| **DLT** | `pipeline_dlt/` | Lakeflow DLT (Python) | 3 notebooks Python + module `rsms/` (3 fichiers) | Job 6 tasks (infra_setup -> audit -> pipelines -> validation) |
-| **Classic** | `pipeline/` | PySpark classique | 4 notebooks + package `rsms/` (13 modules) | Job multi-taches (6 tasks) |
+| Table | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| raw_stands | MV (batch) | @dlt (batch) | MERGE stream |
+| raw_mounts | MV (batch) | @dlt (batch) | MERGE stream |
+| raw_manufacters | MV (batch) | @dlt (batch) | MERGE stream |
+| raw_machines | MV (batch) | @dlt (batch) | MERGE stream |
+| raw_SAPitems | MV (batch) | @dlt (batch) | MERGE stream |
+| raw_profiles | ST (streaming) | ST (streaming) | MERGE stream |
 
-### Architecture Medallion
+### Fonctionnalités Bronze
 
-```
-Bronze (ingestion)  →  Silver (nettoyage)  →  Gold (analytics)
-   6 tables               8 tables             7 vues
-```
+| Fonctionnalité | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| Auto Loader (profiles) | cloudFiles SQL | cloudFiles Python | cloudFiles Python |
+| Schema inference + evolution | ✓ | ✓ | ✓ |
+| Rescued data column | ✓ | ✓ | ✓ |
+| Column sanitize (accents) | SQL REGEX | Python regex | Python regex |
+| Typed schema (refs) | CAST in SELECT | StructType | StructType |
+| Delta constraints (ALTER TABLE) | ✗ (expectations) | ✗ (expectations) | ✓ warn/fail/drop |
 
-### Paramétrisation du catalog
+## Silver Layer (8 tables)
 
-Les 3 bundles sont **multi-environnement** : le catalog Unity Catalog (`fe_med_dev`, `fe_med_stg`, `fe_med_prd`) est paramétré et varie selon le target de déploiement (`dev`, `staging`, `prod`).
+| Table | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| silver_stands | MV | @dlt | MERGE |
+| silver_mounts | MV | @dlt | MERGE |
+| silver_manufacturers | MV | @dlt | MERGE |
+| silver_machines | MV | @dlt | MERGE |
+| silver_cylinders | MV | @dlt | MERGE |
+| silver_profiles_operations | MV | ST (stream) | MERGE stream |
+| silver_profiles_rectification | MV | ST (stream) | MERGE stream |
+| silver_operations_enriched | MV | @dlt (batch) | MERGE stream |
 
-| Bundle | Mécanisme de paramétrisation | Accès dans le code |
-| --- | --- | --- |
-| **SDP** | Config keys `rsms_catalog` + `rsms_volume_*` + `rsms_landing_subfolder` dans `databricks.yml` | `${rsms_catalog}`, `${rsms_volume_catalog}`, etc. dans les fichiers SQL |
-| **DLT** | Config keys `rsms_catalog` + `rsms_volume_*` + `rsms_landing_subfolder` dans `databricks.yml` | `spark.conf.get("rsms_catalog")`, `spark.conf.get("rsms_volume_catalog")`, etc. dans Python |
-| **Classic** | Widget `catalog` direct dans `databricks.yml` → `base_parameters` des notebooks | `dbutils.widgets.get("catalog")` + `from rsms.catalog import ...` |
+### Fonctionnalités Silver
 
-## Infrastructure Provisioning
+| Fonctionnalité | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| Dedup méthode | QUALIFY ROW_NUMBER | _dedup_by_key() | dropDuplicates / MERGE key |
+| Dedup par clé métier | ✓ (4 tables refs) | ✓ (4 tables refs) | ✓ (MERGE key) |
+| handle_nulls (Unknown/0) | COALESCE | Python helper | Python helper |
+| Remaining_Life_Pct cumulatif | ✓ SUM OVER (PARTITION BY) | ✓ Window | ✓ Window |
+| Wear_Per_Ton | ✓ | ✓ | ✓ |
+| Diameter_Within_Tolerance | ✓ | ✓ | ✓ |
+| 5 LEFT JOIN enrichment | ✓ | ✓ | ✓ |
+| Delta constraints (ALTER TABLE) | ✗ (expectations) | ✗ (expectations) | ✓ warn/fail/drop |
 
-### Module `rsms/infrastructure.py` (SDP/DLT)
+## Gold Layer (12 objets)
 
-Les pipelines SDP et DLT disposent d'un module minimal `rsms/` qui gere le provisioning de l'infrastructure Unity Catalog. Ce module est inclus dans le bundle via `sync: include: ["rsms/**"]`.
+| Objet | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| dim_date | MV | @dlt | MERGE stream |
+| dim_time | MV | @dlt | MERGE stream |
+| fact_profiles_operations | MV (6 FK dims) | @dlt (6 FK, broadcast) | MERGE stream |
+| fact_profiles_rectification | MV | @dlt | MERGE stream |
+| vw_gold_operations | MV | @dlt | Delta table pré-calculée |
+| vw_gold_profiles | MV | @dlt | Delta table pré-calculée |
+| vw_gold_tolerance_violations | MV | @dlt | Delta table pré-calculée |
+| vw_gold_wear_by_stand | MV | @dlt | Delta table pré-calculée |
+| vw_gold_wear_by_manufacturer | MV | @dlt | Delta table pré-calculée |
+| vw_gold_cylinder_lifecycle | MV | @dlt | Delta table pré-calculée |
+| vw_gold_mount_production | MV | @dlt | Delta table pré-calculée |
+| vw_gold_machine_performance | MV | @dlt | Delta table pré-calculée |
 
-**6 fonctions idempotentes** :
+### Fonctionnalités Gold
 
-| Fonction | Role | Privilege requis |
-| --- | --- | --- |
-| `create_storage_credential_if_not_exists()` | Cree le Storage Credential Azure Managed Identity | `CREATE STORAGE CREDENTIAL ON METASTORE` |
-| `create_catalog_if_not_exists()` | Cree le Unity Catalog | `CREATE CATALOG ON METASTORE` |
-| `create_external_location_if_not_exists()` | Cree une External Location | `CREATE EXTERNAL LOCATION ON METASTORE` |
-| `create_external_volume_if_not_exists()` | Cree un External Volume | `CREATE EXTERNAL VOLUME ON SCHEMA` |
-| `create_schema_if_not_exists()` | Cree un schema | `CREATE SCHEMA` |
-| `ensure_infrastructure()` | Orchestre toutes les creations (catalog + 6 ext loc + schema + 2 volumes) | Combinaison |
+| Fonctionnalité | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| Type stockage vues | Materialized View | Materialized View | Delta table (CREATE OR REPLACE TABLE USING DELTA) |
+| Données pré-calculées | ✓ | ✓ | ✓ |
+| Refresh automatique | Au pipeline run | Au pipeline run | Au job run |
+| Star schema complet (2 dims + 2 facts) | ✓ | ✓ | ✓ |
+| ecart_vs_min / ecart_vs_max | ✓ | ✓ | ✓ |
+| Stand_Business_Id enrichi | ✓ | ✓ | ✓ |
+| nb_hors_tolerance | ✓ | ✓ | ✓ |
+| Lifecycle: LAST_VALUE (dernier état) | ✓ SQL | ✓ F.last() | ✓ GROUP BY |
+| Precision wear_per_ton (8 dec.) | ✓ | ✓ | ✓ |
 
-### Orchestrateur : chaine de tasks
+### Enrichissements vues agrégées (alignés sur les 3 pipelines)
 
-Les 3 jobs orchestrateurs suivent la meme chaine :
+| Vue | Colonnes enrichies |
+|---|---|
+| vw_gold_wear_by_manufacturer | Manufacturer_SAP_Code, IsRollManufacturer, avg_life_duration, avg_remaining_life_pct, nb_reclamations |
+| vw_gold_cylinder_lifecycle | Cylinder_IsActive, HasClaim, nb_cages_utilisees, nb_rectifieuses, nb_montages, diametre_min_atteint, diametre_max_observe, avg_usure_par_operation, nb_hors_tolerance |
+| vw_gold_mount_production | date_debut_montage, date_fin_montage, cadence_prevue, cadence_reelle, nb_fours, montage_realise, avg_wear_per_ton, nb_hors_tolerance |
+| vw_gold_machine_performance | rectifieuse_nom, rectifieuse_active, capacite_min_diametre, capacite_max_diametre, pct_rectification_anormale, nb_hors_tolerance |
 
-```
-infra_setup ──▶ audit_setup ──▶ bronze ──▶ silver ──▶ gold ──▶ audit_validation
-```
+## Qualité & Audit
 
-| Task | Notebook/Pipeline | Dependance | Description |
-| --- | --- | --- | --- |
-| `infra_setup` | `project_setup.ipynb` | — | Provisionne l'infrastructure (conditionnel) + verifie les volumes |
-| `audit_setup` | `audit_setup.ipynb` | `infra_setup` | Cree le schema et les tables d'audit |
-| `bronze/pipeline_bronze/dlt_bronze` | Pipeline SDP/DLT ou notebook | `audit_setup` | Ingestion Bronze |
-| `silver/pipeline_silver/dlt_silver` | Pipeline SDP/DLT ou notebook | `bronze` | Transformation Silver |
-| `gold/pipeline_gold/dlt_gold` | Pipeline SDP/DLT ou notebook | `silver` | Vues analytiques Gold |
-| `audit_validation` | `audit_validation.ipynb` | `gold` | Controles qualite inter-tables |
+| Critère | pipeline_sdp | pipeline_dlt | pipeline (classic) |
+|---|---|---|---|
+| Qualité inline | EXPECT (SDP) | @dlt.expect | ALTER TABLE ADD CONSTRAINT |
+| ON VIOLATION FAIL UPDATE | ✓ (facts) | ✓ (expect_or_fail) | ✗ (warn/drop modes) |
+| Audit notebook séparé | ✓ audit_validation | ✓ audit_validation | ✓ (rsms/validate_gold.py) |
+| Persist → Delta tables | ✓ save_audit() | ✓ save_audit() | ✓ save_audit() |
 
-### Comportement conditionnel
+### Validations par couche (17 fonctions × 3 pipelines)
 
-Le notebook `project_setup.ipynb` execute :
-1. **Storage Credential** — uniquement si `azure_subscription_id`, `azure_resource_group` et `azure_access_connector_name` sont renseignes (non vides)
-2. **ensure_infrastructure()** — cree catalog, 6 external locations, volume schema, 2 volumes (tout idempotent)
-3. **Verification des Volumes** — echoue avec RuntimeError si les volumes sont inaccessibles
+| # | Validation | Table audit | sdp | dlt | classic |
+|---|---|---|---|---|---|
+| A | Bronze match rates | audit_match_rates | ✓ | ✓ | ✓ |
+| B | Bronze cardinality | audit_cardinality | ✓ | ✓ | ✓ |
+| C | Bronze coherence fabricant | audit_match_rates | ✓ | ✓ | ✓ |
+| D | Silver match rates | audit_match_rates | ✓ | ✓ | ✓ |
+| E | Silver cardinality | audit_cardinality | ✓ | ✓ | ✓ |
+| F | Silver relationships | audit_relationships | ✓ | ✓ | ✓ |
+| G | Silver inter-references | audit_match_rates | ✓ | ✓ | ✓ |
+| H | Silver enrichment | audit_enrichment | ✓ | ✓ | ✓ |
+| I | Gold views/tables exist | audit_cardinality | ✓ | ✓ | ✓ |
+| J | Gold uniqueness | audit_cardinality | ✓ | ✓ | ✓ |
+| K | Gold metrics | audit_match_rates | ✓ | ✓ | ✓ |
+| L | Gold referential integrity | audit_match_rates | ✓ | ✓ | ✓ |
+| M | Gold completeness | audit_match_rates | ✓ | ✓ | ✓ |
+| N | Gold NULL propagation | audit_match_rates | ✓ | ✓ | ✓ |
+| O | Gold freshness | audit_match_rates | ✓ | ✓ | ✓ |
+| P | Gold cross-view consistency | audit_match_rates | ✓ | ✓ | ✓ |
+| Q | Gold outliers | audit_match_rates | ✓ | ✓ | ✓ |
 
-### Infrastructure prealable (admin one-time)
+## Corrections appliquées
 
-Ces ressources ne peuvent PAS etre creees par le pipeline (privileges insuffisants) :
-* Storage Credential `landing` (Azure Managed Identity)
-* External Locations (×6)
-* External Volumes (×2)
+| Date | Pipeline | Fichier | Correction |
+|---|---|---|---|
+| 2025-05-03 | classic | rsms/gold.py | 8× `CREATE OR REPLACE VIEW` → `CREATE OR REPLACE TABLE ... USING DELTA AS` |
+| 2025-05-03 | classic | rsms/gold.py | Ajout `ecart_vs_min`, `ecart_vs_max` dans vw_gold_tolerance_violations |
+| 2025-05-03 | sdp | audit_validation.ipynb | 9× `TonCoilProduced` → `tonnage_produit` (nom alias dans la MV) |
+| 2025-05-03 | dlt | audit_validation.ipynb | 9× `TonCoilProduced` → `tonnage_produit` (nom alias dans la MV) |
+| 2025-05-03 | sdp + dlt | load_to_gold | Enrichissement 4 vues agrégées (alignement classic) |
 
-Elles doivent etre creees par un **admin metastore** avant le premier deploiement.
+## Écarts résiduels (choix de design)
 
-## Full Refresh
+| Écart | sdp/dlt | classic | Impact |
+|---|---|---|---|
+| Stockage vues Gold | Materialized View (SDP-managed) | Delta table (CREATE OR REPLACE) | Équivalent fonctionnel |
+| Quality enforcement | Expectations (point-in-time) | ALTER TABLE CONSTRAINT (continu) | Classic plus strict |
+| Streaming infra | Géré par SDP | ADLS checkpoints manuels | SDP plus simple |
+| Code structure | Déclaratif (3 fichiers) | Modules Python (15 fichiers) | SDP plus maintenable |
 
-### Concept
-
-`full_refresh` controle si le pipeline retraite toutes les donnees depuis le debut ou seulement les nouvelles.
-
-| Mode | `full_refresh` | Comportement |
-| --- | --- | --- |
-| **Incremental** (defaut) | `false` | Ne traite que les nouveaux fichiers (Auto Loader checkpoints conserves) |
-| **Full Refresh** | `true` | Retraite tout depuis zero (checkpoints supprimes / pipelines reinitialises) |
-
-### Implementation par type de pipeline
-
-| Pipeline | Mecanisme | Effet |
-| --- | --- | --- |
-| **SDP/DLT** | `pipeline_task.full_refresh: ${var.full_refresh}` | Le moteur SDP/DLT supprime son etat interne et relit tout |
-| **Classic** | `project_setup.ipynb` : `if full_refresh: clean_streaming_checkpoints(...)` | Supprime manuellement les checkpoints ADLS → Auto Loader retraite tout |
-
-### Utilisation
-
-```bash
-# Via CLI (ponctuel)
-databricks bundle run -t dev rsms_orchestrator --var full_refresh=true
-
-# Via Azure DevOps Variable Group (temporaire)
-# Modifier BUNDLE_VAR_full_refresh = true dans rsms-dev
-# Lancer le pipeline
-# Remettre a false immediatement apres
-```
-
-> **Important** : `full_refresh=true` ne s'applique qu'au run courant. Le run suivant (si non modifie) reprendra en mode incremental.
-
-## Tests pytest
-
-### Structure du dossier `pipeline/mocks/`
-
-```
-mocks/
-├── conftest.py                      ← fixtures Spark (mock + real data)
-├── mock_data.py                     ← données mock pour les unit tests
-├── mock_audit.py                    ← données mock audit
-├── __init__.py
-├── test_transform_sample_data.py    ← unit tests (PySpark local, mock data)
-├── test_real_bronze.py              ← intégration : valide les tables bronze
-├── test_real_silver.py              ← intégration : valide les tables silver
-├── test_real_gold.py                ← intégration : valide les vues gold
-├── test_real_audit.py               ← intégration : valide les tables audit
-├── pytest_md_report.py              ← plugin pytest : rapport Markdown + email
-└── reports/
-    ├── report_real_data.md          ← rapport des tests d'intégration
-    └── report_mock_unit.md          ← rapport des tests unitaires
-```
-
-### Types de tests
-
-| Type | Fichier(s) | Environnement | Données | Durée |
-| --- | --- | --- | --- | --- |
-| **Unit** | `test_transform_sample_data.py` | Agent CI/CD (PySpark local) | Mock (in-memory) | ~2 min |
-| **Bronze** | `test_real_bronze.py` | Cluster Databricks | `fe_med_*.bronze.*` | ~5 min |
-| **Silver** | `test_real_silver.py` | Cluster Databricks | `fe_med_*.silver.*` | ~5 min |
-| **Gold** | `test_real_gold.py` | Cluster Databricks | `fe_med_*.gold.*` | ~5 min |
-| **Audit** | `test_real_audit.py` | Cluster Databricks | `fe_med_*.audit_schema.*` | ~3 min |
-
-## Prérequis Azure DevOps
-
-### 1. Variable Groups
-
-Créer **un Variable Group par environnement** dans Azure DevOps :
-* `rsms-dev`
-* `rsms-staging`
-* `rsms-prod`
-
-Chaque Variable Group doit contenir :
-
-| Variable | Description | Exemple |
-| --- | --- | --- |
-| `DATABRICKS_HOST` | URL du workspace Databricks | `https://adb-123456.azuredatabricks.net` |
-| `ARM_CLIENT_ID` | Client ID du Service Principal Azure | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` |
-| `ARM_CLIENT_SECRET` | Secret du Service Principal (marquer comme secret) | `***` |
-| `ARM_TENANT_ID` | Tenant ID Azure AD | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` |
-| `DATABRICKS_SP_USER` | Username du SP dans le workspace (pour les tests) | `sp-rsms@arcelormittal.com` |
-| `BUNDLE_VAR_catalog` | Catalog Unity Catalog cible | `fe_med_prd` |
-| `BUNDLE_VAR_volume_catalog` | Catalog contenant les Volumes | `fe_med_prd` |
-| `BUNDLE_VAR_volume_schema` | Schema des Volumes | `volume_schema` |
-| `BUNDLE_VAR_volume_ref` | Volume referentiels | `rsms_ref` |
-| `BUNDLE_VAR_volume_profiles` | Volume profils | `rsms_profiles` |
-| `BUNDLE_VAR_landing_subfolder` | Sous-dossier profils (vide en prod) | `test` |
-| `BUNDLE_VAR_checkpoint_storage_account` | Compte ADLS checkpoints | `dlsmedclumeditdlfeprd001` |
-| `BUNDLE_VAR_checkpoint_container` | Container checkpoints | `checkpoints` |
-| `BUNDLE_VAR_root_prefix` | Prefixe workspace | `/Workspace/Shared/.bundle` |
-| `BUNDLE_VAR_node_type` | Type de VM | `Standard_DS3_v2` |
-| `BUNDLE_VAR_spark_version` | Version Spark | `17.3.x-scala2.13` |
-| `BUNDLE_VAR_ext_loc_checkpoints` | External Location checkpoints | `checkpoints` |
-| `BUNDLE_VAR_ext_loc_bronze` | External Location bronze | `bronze` |
-| `BUNDLE_VAR_ext_loc_silver` | External Location silver | `silver` |
-| `BUNDLE_VAR_ext_loc_gold` | External Location gold | `gold` |
-| `BUNDLE_VAR_ext_loc_landing_profiles` | External Location profils | `landing_rsms_profiles` |
-| `BUNDLE_VAR_ext_loc_landing_refs` | External Location referentiels | `landing_rsms_refs` |
-| `BUNDLE_VAR_storage_credential_name` | Nom du Storage Credential | `landing` |
-| `BUNDLE_VAR_azure_subscription_id` | Azure Subscription ID (vide si pas de creation) | `` |
-| `BUNDLE_VAR_azure_resource_group` | Resource Group Access Connector | `` |
-| `BUNDLE_VAR_azure_access_connector_name` | Access Connector name | `` |
-| `BUNDLE_VAR_full_refresh` | Full refresh mode (true/false) | `false` |
-
-> **Sécurité** : Marquer `ARM_CLIENT_SECRET` comme **secret** dans Azure DevOps.
-
-### 2. Environments
-
-Créer **un Environment par environnement** dans Azure DevOps :
-* `rsms-dev` — pas d'approval gate
-* `rsms-staging` — approval gate recommandé
-* `rsms-prod` — approval gate obligatoire
-
-### 3. Authentification — Deux options
-
-| Critère | Option A : Service Principal + Secret | Option B : Workload Identity Federation (WIF) |
-| --- | --- | --- |
-| **Sécurité** | Secret stocké dans Azure DevOps | Pas de secret — authentification par token OIDC |
-| **Rotation** | Secret à renouveler (expiration 6-24 mois) | Aucune rotation nécessaire |
-| **Configuration** | Simple (5 min) | Plus complexe initialement (15 min) |
-| **Recommandation** | Dev / POC | **Production (recommandé)** |
-
-### 4. Databricks CLI
-
-Le CLI est installé automatiquement par chaque pipeline via :
-```bash
-curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-```
-
-## Configuration des pipelines Azure DevOps
-
-| Pipeline name | YAML file | Déclencheur |
-| --- | --- | --- |
-| `RSMS-SDP` | `deployment/azure-pipelines-sdp.yml` | `pipeline_sdp/**` |
-| `RSMS-DLT` | `deployment/azure-pipelines-dlt.yml` | `pipeline_dlt/**` |
-| `RSMS-Classic` | `deployment/azure-pipelines-classic.yml` | `pipeline/**` |
-| `RSMS-Tests` | `deployment/azure-pipelines-tests.yml` | `pipeline/mocks/**`, `pipeline/common/**` |
-
-### Déclenchement automatique
-
-| Événement | Branches | Comportement |
-| --- | --- | --- |
-| **Push** sur `main` ou `develop` | Validate + Deploy | Déploie automatiquement |
-| **Pull Request** vers `main` | Validate uniquement | Vérifie la syntaxe du bundle |
-
-## Stages d'exécution
+## Structure des fichiers
 
 ```
-┌──────────┐     ┌──────────┐     ┌──────────┐
-│ Validate │────▶│  Deploy  │────▶│   Run    │
-│          │     │          │     │(optionnel)│
-└──────────┘     └──────────┘     └──────────┘
-                  approval gate
-                  (staging/prod)
-```
-
-| Stage | Description | Condition |
-| --- | --- | --- |
-| **Validate** | `databricks bundle validate` — vérifie la syntaxe YAML et les références | Toujours |
-| **Deploy** | `databricks bundle deploy` — pousse les fichiers et crée/met à jour les ressources | Après Validate |
-| **Run** | `databricks bundle run` — lance les pipelines/jobs Databricks | Si `runAfterDeploy = true` |
-
-## Structure du repo Git
-
-```
-rsms/
-├── deployment/                      ← CI/CD Azure DevOps
-│   ├── azure-pipelines.yml          (index)
-│   ├── azure-pipelines-sdp.yml
-│   ├── azure-pipelines-dlt.yml
-│   ├── azure-pipelines-classic.yml
-│   └── azure-pipelines-tests.yml
-│
-├── pipeline_sdp/                    ← Bundle SDP (Lakeflow SQL)
-│   ├── databricks.yml               (22 variables, 3 pipelines + 1 job orchestrateur)
-│   ├── rsms/                        ← Module infrastructure minimal (3 fichiers)
-│   │   ├── __init__.py              (re-exports)
-│   │   ├── _spark.py                (get_spark, get_dbutils)
-│   │   └── infrastructure.py        (ensure_infrastructure + 5 create_*_if_not_exists)
-│   ├── project_setup                (notebook — infra provisioning + verify volumes)
+RSMS/
+├── pipeline_sdp/           ← SQL SDP (cible production)
 │   ├── load_to_bronze.sql
 │   ├── load_to_silver.sql
 │   ├── load_to_gold.sql
-│   ├── audit_setup                  (notebook)
-│   ├── audit_validation             (notebook)
-│   └── deploy_sdp                   (notebook)
-│
-├── pipeline_dlt/                    ← Bundle DLT (Lakeflow Python)
-│   ├── databricks.yml               (22 variables, 3 pipelines + 1 job orchestrateur)
-│   ├── rsms/                        ← Module infrastructure minimal (3 fichiers)
-│   │   ├── __init__.py              (re-exports)
-│   │   ├── _spark.py                (get_spark, get_dbutils)
-│   │   └── infrastructure.py        (ensure_infrastructure + 5 create_*_if_not_exists)
-│   ├── project_setup                (notebook — infra provisioning + verify volumes)
-│   ├── load_to_bronze               (notebook)
-│   ├── load_to_silver               (notebook)
-│   ├── load_to_gold                 (notebook)
-│   ├── audit_setup                  (notebook)
-│   ├── audit_validation             (notebook)
-│   └── deploy_dlt                   (notebook)
-│
-├── pipeline/                        ← Bundle Classic (PySpark Job)
-│   ├── databricks.yml               (22 variables, 1 job multi-taches 6 tasks)
-│   ├── rsms/                        ← Package Python complet (13 modules)
-│   │   ├── __init__.py              (re-exports pour backward compat)
-│   │   ├── _spark.py                (get_spark, get_dbutils)
-│   │   ├── schemas.py               (StructType definitions)
-│   │   ├── utils.py                 (DataFrame helpers)
-│   │   ├── catalog.py               (infrastructure + schema/table creation)
-│   │   ├── streaming.py             (checkpoint mgmt, monitoring)
-│   │   ├── transforms.py            (silver transform functions)
-│   │   ├── bronze.py                (Auto Loader, CSV loading)
-│   │   ├── silver.py                (profiles split/join, stream_to_silver)
-│   │   ├── gold.py                  (analytical views)
-│   │   ├── audit.py                 (audit schema, save, finalize)
-│   │   ├── validate_bronze.py       (bronze data quality checks)
-│   │   └── validate_silver.py       (silver data quality checks)
-│   ├── common/
-│   │   ├── project_setup            (notebook — widgets + infra + schemas + full_refresh conditionnel)
-│   │   └── utilities                (notebook, wrapper)
-│   ├── mocks/                       ← Tests pytest
-│   │   ├── conftest.py
-│   │   ├── mock_data.py
-│   │   ├── mock_audit.py
-│   │   ├── test_*.py                (unit + integration tests)
-│   │   ├── pytest_md_report.py
-│   │   └── reports/
-│   ├── load_to_bronze               (notebook)
-│   ├── load_to_silver               (notebook)
-│   ├── load_to_gold                 (notebook)
-│   └── deploytest                   (notebook)
-│
-└── admin/                           ← (futur notebook infra_admin_setup)
+│   ├── audit_validation.ipynb
+│   ├── audit_setup.ipynb
+│   └── databricks.yml
+├── pipeline_dlt/           ← Python @dlt (alternative)
+│   ├── load_to_bronze.ipynb
+│   ├── load_to_silver.ipynb
+│   ├── load_to_gold.ipynb
+│   ├── audit_validation.ipynb
+│   ├── audit_setup.ipynb
+│   └── databricks.yml
+├── pipeline/               ← Classic PySpark (legacy)
+│   ├── load_to_bronze.ipynb
+│   ├── load_to_silver.ipynb
+│   ├── load_to_gold.ipynb
+│   ├── databricks.yml
+│   └── rsms/               (15 modules Python)
+└── README.md               ← Ce fichier
 ```
-
-## Variables par environnement
-
-| Variable | dev | staging | prod |
-| --- | --- | --- | --- |
-| `catalog` | `fe_med_prd` | `fe_med_stg` | `fe_med_prd` |
-| `volume_catalog` | `fe_med_prd` | `fe_med_prd` | `fe_med_prd` |
-| `volume_schema` | `volume_schema` | `volume_schema` | `volume_schema` |
-| `volume_ref` | `rsms_ref` | `rsms_ref` | `rsms_ref` |
-| `volume_profiles` | `rsms_profiles` | `rsms_profiles` | `rsms_profiles` |
-| `landing_subfolder` | `test` | `test` | `""` (vide) |
-| `checkpoint_storage_account` | `dlsmedclumeditdlfeprd001` | `dlsmedclumeditdlfeprd001` | `dlsmedclumeditdlfeprd001` |
-| `checkpoint_container` | `checkpoints` | `checkpoints` | `checkpoints` |
-| `node_type` | `Standard_DS3_v2` | `Standard_DS3_v2` | `Standard_DS3_v2` |
-| `spark_version` | `17.3.x-scala2.13` | `17.3.x-scala2.13` | `17.3.x-scala2.13` |
-| `ext_loc_checkpoints` | `checkpoints` | `checkpoints` | `checkpoints` |
-| `ext_loc_bronze` | `bronze` | `bronze` | `bronze` |
-| `ext_loc_silver` | `silver` | `silver` | `silver` |
-| `ext_loc_gold` | `gold` | `gold` | `gold` |
-| `ext_loc_landing_profiles` | `landing_rsms_profiles` | `landing_rsms_profiles` | `landing_rsms_profiles` |
-| `ext_loc_landing_refs` | `landing_rsms_refs` | `landing_rsms_refs` | `landing_rsms_refs` |
-| `storage_credential_name` | `landing` | `landing` | `landing` |
-| `azure_subscription_id` | `` | `` | `<uuid>` |
-| `azure_resource_group` | `` | `` | `<rg-name>` |
-| `azure_access_connector_name` | `` | `` | `<ac-name>` |
-| `full_refresh` | `false` | `false` | `false` |
-| `root_prefix` | `/Workspace/Shared/.bundle` | `/Workspace/Shared/.bundle` | `/Workspace/Shared/.bundle` |
-
-> Les variables sont harmonisees entre les 3 bundles (22 variables identiques par `databricks.yml`).
-
-## Commandes manuelles (Databricks CLI)
-
-```bash
-# Valider
-cd pipeline_sdp
-databricks bundle validate -t dev
-
-# Déployer
-databricks bundle deploy -t dev
-
-# Exécuter (incremental)
-databricks bundle run -t dev rsms_orchestrator
-
-# Exécuter (full refresh)
-databricks bundle run -t dev rsms_orchestrator --var full_refresh=true
-
-# Détruire (dev uniquement)
-databricks bundle destroy -t dev --auto-approve
-```
-
-## Troubleshooting
-
-### Erreur : "Table already managed by another pipeline"
-Supprimer l'ancien pipeline Databricks pour libérer la propriété, ou renommer les tables.
-
-### Erreur : "Invalid characters in column names"
-Ajouter `TBLPROPERTIES ('delta.columnMapping.mode' = 'name')` sur la table concernée.
-
-### Erreur : "Authentication failed"
-Vérifier `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_TENANT_ID` dans le Variable Group. Pour WIF, vérifier le Service Connection et le Federated Credential.
-
-### ImportError depuis `rsms.*`
-1. Vérifier que `rsms/` est synchronisé (`sync.include: rsms/**` dans `databricks.yml`)
-2. Vérifier que la fonction existe dans le bon module
-3. Vérifier que `sys.path` inclut le répertoire parent de `rsms/`
-
-### `${rsms_catalog}` non résolu dans le SQL SDP
-Vérifier que chaque pipeline dans `databricks.yml` a la section `configuration: rsms_catalog: ${var.catalog}`.
-
-### Full refresh ne fonctionne pas (Classic)
-Vérifier que `full_refresh: ${var.full_refresh}` est dans les `base_parameters` de la task `setup` et que le widget est résolu en booléen dans `project_setup.ipynb`.
-
-### Erreur : "Your policy is out of budget"
-La budget policy du workspace est épuisée. Demander à un admin de reset/augmenter le budget, ou déployer via CLI depuis un poste local (contourne la policy workspace).

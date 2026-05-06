@@ -207,7 +207,7 @@ resources:
         layer: medallion
         type: sdp
       max_concurrent_runs: 1
-      timeout_seconds: 2400
+      timeout_seconds: 7200
       trigger:
         file_arrival:
           url: /Volumes/${var.volume_catalog}/${var.volume_schema}/${var.volume_profiles}/${var.landing_subfolder}/
@@ -255,7 +255,7 @@ resources:
       tasks:
         - task_key: infra_setup
           job_cluster_key: audit_cluster
-          timeout_seconds: 300
+          timeout_seconds: 900
           notebook_task:
             notebook_path: ./project_setup.ipynb
             base_parameters:
@@ -282,7 +282,7 @@ resources:
           depends_on:
             - task_key: infra_setup
           job_cluster_key: audit_cluster
-          timeout_seconds: 600
+          timeout_seconds: 900
           notebook_task:
             notebook_path: ./audit_setup.ipynb
             base_parameters:

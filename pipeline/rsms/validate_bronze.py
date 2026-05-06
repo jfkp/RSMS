@@ -1,4 +1,4 @@
-"""Bronze validation functions: match rates, cardinality, coherence."""
+"""Bronze validation functions: match rates, cardinality, coherence, duplicate file detection."""
 
 from pyspark.sql import functions as F
 from rsms._spark import get_spark
@@ -165,3 +165,67 @@ def validate_bronze_coherence(catalog):
     )
 
     return df_detail, df_summary
+
+
+def validate_bronze_duplicate_files(catalog):
+    """D) Detection de fichiers charges en double dans raw_profiles.
+
+    Detecte si le meme fichier source a ete charge plusieurs fois dans le bronze,
+    en comparant le nombre de lignes par _source_filename. Un fichier charge N fois
+    aura N fois plus de lignes que sa taille reelle.
+
+    Emet un WARNING si des doublons sont detectes.
+
+    Args:
+        catalog: Unity Catalog name (e.g., 'fe_med_prd')
+
+    Returns:
+        Tuple (df_duplicates, has_duplicates):
+        - df_duplicates: DataFrame avec colonnes: _source_filename, total_rows, distinct_rows, nb_chargements, status
+        - has_duplicates: Boolean, True si au moins un fichier est charge en double
+    """
+    spark = get_spark()
+    cat = catalog
+
+    df_duplicates = spark.sql(f"""
+    WITH file_stats AS (
+      SELECT
+        _source_filename,
+        COUNT(*) AS total_rows,
+        COUNT(DISTINCT
+          CONCAT_WS('|',
+            COALESCE(CAST(Profil_Apres_Rectification__Index AS STRING), ''),
+            COALESCE(CAST(Profil_Apres_Rectification_Position_Cylindre_mm AS STRING), ''),
+            COALESCE(CAST(Profil_Apres_Rectification__Rectification AS STRING), ''),
+            COALESCE(CAST(Profil_Avant_Rectification__Index AS STRING), ''),
+            COALESCE(CAST(Profil_Avant_Rectification_Position_Cylindre_mm AS STRING), '')
+          )
+        ) AS distinct_rows
+      FROM {cat}.bronze.raw_profiles
+      GROUP BY _source_filename
+    )
+    SELECT
+      _source_filename,
+      total_rows,
+      distinct_rows,
+      CASE WHEN distinct_rows > 0 THEN ROUND(total_rows * 1.0 / distinct_rows, 0) ELSE 0 END AS nb_chargements,
+      CASE
+        WHEN total_rows > distinct_rows THEN 'WARNING: FICHIER CHARGE EN DOUBLE'
+        ELSE 'OK'
+      END AS status
+    FROM file_stats
+    ORDER BY nb_chargements DESC, _source_filename
+    """)
+
+    # Emettre un warning si des doublons sont detectes
+    has_duplicates = df_duplicates.filter(F.col("status") != "OK").count() > 0
+
+    if has_duplicates:
+        print("\n\u26a0\ufe0f  WARNING: Fichier(s) charge(s) en double dans raw_profiles!")
+        print("  Le MERGE au silver protege contre les doublons downstream,")
+        print("  mais le bronze contient des donnees redondantes.")
+        df_duplicates.filter(F.col("status") != "OK").show(truncate=False)
+    else:
+        print("\u2713 Aucun fichier charge en double dans raw_profiles.")
+
+    return df_duplicates, has_duplicates

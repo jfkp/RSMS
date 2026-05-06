@@ -107,6 +107,33 @@ def clean_silver_checkpoints(checkpoint_path):
             raise e
 
 
+def clean_gold_checkpoints(checkpoint_path):
+    """Deletes all gold streaming checkpoints to force full reprocessing.
+
+    Lists all items under {checkpoint_path}/gold and recursively deletes them.
+    Gold tables: dim_date, dim_time, fact_profiles_operations, fact_profiles_rectification.
+
+    Args:
+        checkpoint_path: Base path for checkpoints (e.g., external location URL)
+    """
+    dbutils = get_dbutils()
+    gold_cp = f"{checkpoint_path}/gold"
+    print(f"Gold checkpoint base: {gold_cp}\n")
+
+    try:
+        items = dbutils.fs.ls(gold_cp)
+        for item in items:
+            print(f"Deleting {item.name}...", end="")
+            dbutils.fs.rm(item.path, recurse=True)
+            print(" \u2713")
+        print(f"\n\u2705 Deleted {len(items)} gold checkpoint(s)")
+    except Exception as e:
+        if "FileNotFoundException" in str(e) or "does not exist" in str(e):
+            print("\u2139\ufe0f  No gold checkpoints found \u2014 nothing to delete")
+        else:
+            raise e
+
+
 def delete_volume_files(path, pattern=None, dry_run=True):
     """Deletes files in a volume directory without deleting the directory itself.
 
